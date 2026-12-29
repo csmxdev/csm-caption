@@ -222,10 +222,10 @@ def burn(src, conf, dst, font_path=NOTO, logo=None):
         "-crf", "23", "-movflags", "+faststart", dst)
 
 
-def asset(aid, path):
+def asset(aid, path, ext):
     if not re.fullmatch(r"[a-f0-9]{32}", aid or ""):
         return None
-    download(url("raw", f"{DIR}/asset-{aid}.bin"), path)
+    download(url("raw", f"{DIR}/asset-{aid}.{ext}"), path)
     return path
 
 
@@ -235,9 +235,9 @@ def render():
     conf = r.json()
     download(url("video", f"{DIR}/in"), "in.mp4")
     os.makedirs("fonts", exist_ok=True)
-    font = asset(conf["style"].get("fontAsset"), "fonts/custom.ttf") or NOTO
+    font = asset(conf["style"].get("fontAsset"), "fonts/custom.ttf", "ttf") or NOTO
     lg = (conf.get("edit") or {}).get("logo") or {}
-    burn("in.mp4", conf, "out.mp4", font, asset(lg.get("asset"), "logo.png"))
+    burn("in.mp4", conf, "out.mp4", font, asset(lg.get("asset"), "logo.png", "png"))
     upload("video", f"{DIR}/out-{RID}", "out.mp4")
     put_json(f"done-{RID}", {"ok": True})
 
