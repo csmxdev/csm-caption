@@ -39,7 +39,10 @@ export default {
       switch (u.pathname) {
         case '/api/sign': {
           // asset = নিজের font বা logo
-          const [kind, name] = body.asset ? ['raw', `asset-${body.asset}.bin`] : ['video', 'in'];
+          // bin এক্সটেনশন Cloudinary-র restricted-type তালিকায় থাকায় unsigned delivery-তে 401 দেয়,
+          // তাই font/logo-কে পরিচিত নিরাপদ এক্সটেনশন (ttf/png) দিয়েই রাখা হচ্ছে
+          const ext = { ttf: 1, png: 1 }[body.ext] ? body.ext : 'bin';
+          const [kind, name] = body.asset ? ['raw', `asset-${body.asset}.${ext}`] : ['video', 'in'];
           const extra = body.asset ? { access_mode: 'public' } : {};
           return json({ url: api(env, kind, 'upload'), fields: await signed(env, { public_id: `${dir}/${name}`, ...extra }) });
         }
@@ -68,7 +71,7 @@ export default {
         case '/api/delete': {
           const items = [['video', `${dir}/in`], ['raw', `${dir}/words.json`]];
           for (const r of body.rids || []) if (isId(r)) items.push(['video', `${dir}/out-${r}`], ['raw', `${dir}/conf-${r}.json`], ['raw', `${dir}/done-${r}.json`]);
-          for (const a of body.assets || []) if (isId(a)) items.push(['raw', `${dir}/asset-${a}.bin`]);
+          for (const a of body.assets || []) if (isId(a)) items.push(['raw', `${dir}/asset-${a}.ttf`], ['raw', `${dir}/asset-${a}.png`], ['raw', `${dir}/asset-${a}.bin`]);
           for (const [kind, pid] of items) {
             const res = await fetch(api(env, kind, 'destroy'), { method: 'POST', body: form(await signed(env, { public_id: pid, invalidate: 'true' })) });
             if (!res.ok) throw new Error(`Cloudinary ${res.status}`);
