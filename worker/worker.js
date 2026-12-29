@@ -1,6 +1,6 @@
 // Firebase ID token যাচাই করে; FIREBASE_PROJECT_ID আসে workflow থেকে
 // Workers AI "AI" binding wrangler.toml-এ করা আছে, তাই আলাদা CF token/account id লাগে না।
-const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'content-type,authorization,x-lang', 'Access-Control-Allow-Methods': 'GET,POST,OPTIONS' };
+const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'content-type,authorization,x-lang,x-engine', 'Access-Control-Allow-Methods': 'GET,POST,OPTIONS' };
 const json = (o, status = 200) => Response.json(o, { status, headers: CORS });
 
 const JWKS = 'https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com';
@@ -119,7 +119,7 @@ async function backup(env, uid, b) {
 // Gemini: আলাদা speech model দিয়ে শব্দ ও সময়, তারপর অডিও শুনে বানান ঠিক করা
 async function gemini(env, model, input, generation_config) {
   const r = await fetch('https://generativelanguage.googleapis.com/v1beta/interactions', {
-    method: 'POST', headers: { 'x-goog-api-key': env.GEMINI_KEY, 'content-type': 'application/json' },
+    method: 'POST', signal: AbortSignal.timeout(25000), headers: { 'x-goog-api-key': env.GEMINI_KEY, 'content-type': 'application/json' },
     body: JSON.stringify({ model: `models/${model}`, input, generation_config, store: false }),
   });
   if (!r.ok) throw new Error(`Gemini ${r.status}: ${(await r.text()).slice(0, 200)}`);
@@ -128,7 +128,7 @@ async function gemini(env, model, input, generation_config) {
 }
 const CODES = { bn: ['bn-BD'], en: ['en-US'], hinglish: ['hi-IN'] };
 const EDITOR = 'You are a careful caption editor. Listen to the audio and correct the draft words. Use the meaning of the whole sentence so every line reads as natural, correctly spelled text in the spoken language (standard Bangla Academy spelling for Bangla). Fix misheard words. Never translate or invent speech that is not in the audio. Keep exactly the same number of items in the same order, one word per item. Reply with only a JSON array of strings.';
-async function hear(env, audio, lang) {
+async function hear(env, audio, lang, log) {
   const clip = { type: 'audio', data: audio, mime_type: 'audio/m4a' };
   const t = await gemini(env, 'gemini-transcribe-1', [clip], { transcription_config: { language_codes: CODES[lang] || [], mode: { type: 'verbatim', timestamp_granularities: ['word'] } } });
   const words = t.words.map((w) => ({ w: w.text.trim(), s: parseFloat(w.start_offset) || 0, e: parseFloat(w.end_offset) || 0 })).filter((w) => w.w);
@@ -137,7 +137,7 @@ async function hear(env, audio, lang) {
     const fix = await gemini(env, 'gemini-3.8-flash', [{ type: 'text', text: `${EDITOR}\nDraft: ${JSON.stringify(words.map((w) => w.w))}` }, clip]);
     const out = JSON.parse(fix.text.match(/\[[\s\S]*\]/)[0]);
     if (out.length === words.length) words.forEach((x, i) => { if (typeof out[i] === 'string' && out[i].trim()) x.w = out[i].trim(); });
-  } catch (e) { console.log(e.message); }
+  } catch (e) { log.push(`Gemini বানান ধাপ ব্যর্থ: ${e.message}`); }
   return words;
 }
 
@@ -185,17 +185,22 @@ export default {
 
       if (lang === 'hinglish') body.language = 'hi';
 
-      if (env.GEMINI_KEY) {
+      const engine = req.headers.get('x-engine') || 'auto', log = [];
+      if (engine !== 'worker') {
         try {
-          const found = await hear(env, body.audio, lang);
-          if (found.length) {
-            if (lang === 'hinglish') for (const x of found) x.w = roman(x.w);
-            return json({ words: found });
-          }
-        } catch (e) { console.log(e.message); } // ব্যর্থ হলে নিচের Whisper
+          if (!env.GEMINI_KEY) throw new Error('GEMINI_KEY server-এ নেই');
+          const found = await hear(env, body.audio, lang, log);
+          if (!found.length) throw new Error('Gemini কোনো শব্দ দেয়নি');
+          if (lang === 'hinglish') for (const x of found) x.w = roman(x.w);
+          return json({ words: found, engine: 'Gemini', log });
+        } catch (e) {
+          log.push(e.message);
+          if (engine === 'gemini') return json({ error: e.message, log }, 502);
+        }
       }
+      const limit = (p, sec) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error(`Worker AI ${sec}s-এ উত্তর দেয়নি`)), sec * 1000))]);
 
-      const r = await env.AI.run('@cf/openai/whisper-large-v3-turbo', body);
+      const r = await limit(env.AI.run('@cf/openai/whisper-large-v3-turbo', body), 40);
 
       const words = [];
       for (const s of r.segments || []) {
@@ -211,9 +216,9 @@ export default {
           t.forEach((w, i) => words.push({ w, s: +(s.start + i * step).toFixed(2), e: +(s.start + (i + 1) * step).toFixed(2) }));
         }
       }
-      if (lang !== 'hinglish' && words.length) await polish(env, words);
+      if (lang !== 'hinglish' && words.length) await limit(polish(env, words), 15).catch((e) => log.push(e.message));
       if (lang === 'hinglish') for (const x of words) x.w = roman(x.w);
-      return json({ words });
+      return json({ words, engine: 'Worker AI', log });
     } catch (e) {
       return json({ error: e.message || 'AI ব্যর্থ হয়েছে' }, 500);
     }
