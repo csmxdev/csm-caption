@@ -116,6 +116,31 @@ async function backup(env, uid, b) {
   return json({ ok: true });
 }
 
+// Gemini: আলাদা speech model দিয়ে শব্দ ও সময়, তারপর অডিও শুনে বানান ঠিক করা
+async function gemini(env, model, input, generation_config) {
+  const r = await fetch('https://generativelanguage.googleapis.com/v1beta/interactions', {
+    method: 'POST', headers: { 'x-goog-api-key': env.GEMINI_KEY, 'content-type': 'application/json' },
+    body: JSON.stringify({ model: `models/${model}`, input, generation_config, store: false }),
+  });
+  if (!r.ok) throw new Error(`Gemini ${r.status}: ${(await r.text()).slice(0, 200)}`);
+  const content = ((await r.json()).steps || []).filter((s) => s.type === 'model_output').flatMap((s) => s.content || []);
+  return { text: content.map((c) => c.text || '').join(''), words: content.flatMap((c) => c.annotations || []).filter((a) => a.type === 'word_info') };
+}
+const CODES = { bn: ['bn-BD'], en: ['en-US'], hinglish: ['hi-IN'] };
+const EDITOR = 'You are a careful caption editor. Listen to the audio and correct the draft words. Use the meaning of the whole sentence so every line reads as natural, correctly spelled text in the spoken language (standard Bangla Academy spelling for Bangla). Fix misheard words. Never translate or invent speech that is not in the audio. Keep exactly the same number of items in the same order, one word per item. Reply with only a JSON array of strings.';
+async function hear(env, audio, lang) {
+  const clip = { type: 'audio', data: audio, mime_type: 'audio/m4a' };
+  const t = await gemini(env, 'gemini-transcribe-1', [clip], { transcription_config: { language_codes: CODES[lang] || [], mode: { type: 'verbatim', timestamp_granularities: ['word'] } } });
+  const words = t.words.map((w) => ({ w: w.text.trim(), s: parseFloat(w.start_offset) || 0, e: parseFloat(w.end_offset) || 0 })).filter((w) => w.w);
+  if (!words.length) return words;
+  try {
+    const fix = await gemini(env, 'gemini-3.8-flash', [{ type: 'text', text: `${EDITOR}\nDraft: ${JSON.stringify(words.map((w) => w.w))}` }, clip]);
+    const out = JSON.parse(fix.text.match(/\[[\s\S]*\]/)[0]);
+    if (out.length === words.length) words.forEach((x, i) => { if (typeof out[i] === 'string' && out[i].trim()) x.w = out[i].trim(); });
+  } catch (e) { console.log(e.message); }
+  return words;
+}
+
 export default {
   async fetch(req, env) {
     if (req.method === 'OPTIONS') return new Response(null, { headers: CORS });
@@ -160,7 +185,15 @@ export default {
 
       if (lang === 'hinglish') body.language = 'hi';
 
-      if (PROMPTS[lang]) body.initial_prompt = PROMPTS[lang];
+      if (env.GEMINI_KEY) {
+        try {
+          const found = await hear(env, body.audio, lang);
+          if (found.length) {
+            if (lang === 'hinglish') for (const x of found) x.w = roman(x.w);
+            return json({ words: found });
+          }
+        } catch (e) { console.log(e.message); } // ব্যর্থ হলে নিচের Whisper
+      }
 
       const r = await env.AI.run('@cf/openai/whisper-large-v3-turbo', body);
 
