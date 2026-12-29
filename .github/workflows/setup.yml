@@ -40,6 +40,15 @@ jobs:
         run: |
           npm install
           npx cap add android
+          cp -r android-res/. android/app/src/main/res/
+          cp native/*.java android/app/src/main/java/bd/bro/mohasin/caption/
+          python3 - <<'PY'
+          p = 'android/app/src/main/AndroidManifest.xml'
+          names = ['READ_MEDIA_VIDEO', 'READ_MEDIA_IMAGES', 'READ_MEDIA_VISUAL_USER_SELECTED', 'READ_EXTERNAL_STORAGE', 'WRITE_EXTERNAL_STORAGE']
+          s = open(p).read()
+          add = ''.join(f'    <uses-permission android:name="android.permission.{n}" />\n' for n in names)
+          open(p, 'w').write(s.replace('</manifest>', add + '</manifest>'))
+          PY
           npx cap sync android
           cd android && chmod +x gradlew && ./gradlew assembleDebug
       - uses: actions/upload-artifact@v4
