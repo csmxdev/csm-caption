@@ -39,6 +39,10 @@ function show(name, push = true) {
 }
 window.onpopstate = (e) => {
   if (screen === 'lock') return;
+  if (!$('saveTemplateDialog').hidden) { $('saveTemplateDialog').hidden = true; history.pushState({ name: screen }, ''); return; }
+  if (!$('templateSetup').hidden) { $('templateSetup').hidden = true; history.pushState({ name: screen }, ''); return; }
+  if (!$('exportSetup').hidden) { $('exportSetup').hidden = true; history.pushState({ name: screen }, ''); return; }
+  if (!$('captionSetup').hidden) { closeCaptionSetup(); history.pushState({ name: screen }, ''); return; }
   if (screen === 'editor' && !$('panel').hidden) { closePanel(); history.pushState({ name: screen }, ''); return; }
   show(e.state?.name && e.state.name !== 'lock' ? e.state.name : 'home', false);
 };
@@ -46,15 +50,68 @@ document.querySelectorAll('[data-back]').forEach((b) => { b.innerHTML = icon('ba
 document.querySelectorAll('.eye').forEach((b) => { b.innerHTML = icon('eye'); b.onclick = () => ($(b.dataset.for).type = $(b.dataset.for).type === 'password' ? 'text' : 'password'); });
 $('openSettings').innerHTML = icon('gear');
 $('closePanel').innerHTML = icon('close');
+$('undo').onclick = () => travel(() => undo, () => redos);
+$('redo').onclick = () => travel(() => redos, () => undo);
+$('watermarkRemove').onclick = () => askPin();
 let toastTimer;
 function toast(t) { $('toast').textContent = t; $('toast').hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => ($('toast').hidden = true), 3500); }
 
 /* ---------- Google sign in (Firebase) ---------- */
 const GoogleAuth = window.Capacitor?.registerPlugin?.('GoogleAuth') || window.Capacitor?.Plugins?.GoogleAuth;
 const apiUrls = () => (window.API_URLS || window.API_URL || '').split(',').map((s) => s.trim().replace(/\/$/, '')).filter(Boolean);
+function apiBase() {
+  const base = apiUrls()[0];
+  if (!base) throw new Error('Server ঠিকানা পাওয়া যায়নি। App setup আবার চালান।');
+  return base;
+}
+async function apiFetch(path, init = {}) {
+  const headers = new Headers(init.headers || {});
+  headers.set('authorization', `Bearer ${await token()}`);
+  const response = await fetch(`${apiBase()}${path}`, { ...init, headers });
+  const data = await response.json().catch(() => ({ error: `Server থেকে উত্তর পড়া যায়নি (${response.status})` }));
+  if (!response.ok || data.error) throw new Error(data.error || `Server error ${response.status}`);
+  return data;
+}
 let session = null;
 try { session = JSON.parse(store.get('session') || 'null'); } catch {}
 function setSession(s) { session = s; store.set('session', s ? JSON.stringify(s) : ''); $('account').textContent = s?.email || ''; }
+let fontLibrary = [];
+async function loadFontLibrary() {
+  const { fonts } = await apiFetch('/api/fonts');
+  fontLibrary = fonts.sort((a, b) => Number(b.shared) - Number(a.shared) || a.name.localeCompare(b.name));
+  for (const font of fontLibrary) {
+    if (document.fonts.check(`16px "${font.family}"`)) continue;
+    const response = await fetch(font.url);
+    if (!response.ok) throw new Error(`${font.name} font download হয়নি`);
+    const face = new FontFace(font.family, await response.arrayBuffer());
+    document.fonts.add(await face.load());
+  }
+  renderSettingsFonts();
+}
+function renderSettingsFonts() {
+  const target = $('settingsFonts');
+  target.replaceChildren(...fontLibrary.map((font) => {
+    const children = [
+      el('span', { className: 'font-sample', textContent: 'বাংলা Aa', style: `font-family:"${font.family}"` }),
+      el('span', { className: 'font-entry-name' }, el('b', { textContent: font.name }), el('small', { textContent: font.shared ? 'Admin library' : 'My library' })),
+    ];
+    if (!font.shared || session?.email === 'csm.mohasin@gmail.com') children.push(el('button', {
+      className: 'mini', textContent: '×', title: 'Remove font', onclick: async () => {
+        try { await apiFetch('/api/fonts', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ op: 'delete', id: font.id }) }); await loadFontLibrary(); }
+        catch (error) { toast(`❌ ${error.message}`); }
+      },
+    }));
+    return el('div', { className: 'font-list-item' }, ...children);
+  }));
+  if (session?.email === 'csm.mohasin@gmail.com') {
+    target.prepend(el('button', { className: 'ghost', textContent: '+ Upload shared admin font', onclick: () => { $('fontInput').dataset.shared = 'true'; $('fontInput').click(); } }));
+  }
+}
+async function refreshProfile() {
+  const account = await apiFetch('/api/account');
+  $('homeCredits').textContent = account.admin ? 'Admin · Unlimited' : `${account.credits} credits`;
+  await loadFontLibrary();
+}
 
 async function firebase(url, type, body) {
   const r = await fetch(`${url}?key=${window.FIREBASE_KEY}`, { method: 'POST', headers: { 'content-type': type }, body });
@@ -116,8 +173,10 @@ $('unlock').onclick = async () => {
       JSON.stringify({ postBody: `id_token=${idToken}&providerId=google.com`, requestUri: 'http://localhost', returnSecureToken: true }));
     setSession({ email: d.email, token: d.idToken, refresh: d.refreshToken, exp: Date.now() + (d.expiresIn - 60) * 1000 });
     show('home');
+    await refreshProfile();
   } catch (e) {
-    $('lockMsg').textContent = e.message === 'Failed to fetch' ? 'ইন্টারনেট দেখুন' : e.message;
+    if (session) toast(`❌ ${e.message}`);
+    else $('lockMsg').textContent = e.message === 'Failed to fetch' ? 'ইন্টারনেট দেখুন' : e.message;
   }
   $('unlock').disabled = false;
 };
@@ -125,13 +184,36 @@ $('openSettings').onclick = () => show('settings');
 $('logout').onclick = signOut;
 
 /* ---------- নিজস্ব picker ---------- */
-let pickType = 'video', offset = 0, onPick = null, pickRun = 0;
+let pickType = 'video', offset = 0, onPick = null, pickRun = 0, pickerItems = [];
 function openPicker(type, done) {
   pickType = type; onPick = done; offset = 0; pickRun++;
   $('pickTitle').textContent = type === 'video' ? 'ভিডিও বাছুন' : 'ছবি বাছুন';
+  pickerItems = [];
   $('grid').replaceChildren();
+  $('pickerTools').hidden = type !== 'video';
+  $('mediaSearch').value = '';
+  $('mediaSort').value = 'recent';
   show('picker'); loadMore();
 }
+function renderPicker() {
+  const query = $('mediaSearch').value.trim().toLocaleLowerCase();
+  const sort = $('mediaSort').value;
+  const items = pickerItems.filter((it) => !query || (it.name || '').toLocaleLowerCase().includes(query));
+  items.sort((a, b) => sort === 'oldest' ? (a.dateAdded || 0) - (b.dateAdded || 0)
+    : sort === 'largest' ? (b.size || 0) - (a.size || 0)
+      : sort === 'smallest' ? (a.size || 0) - (b.size || 0)
+        : (b.dateAdded || 0) - (a.dateAdded || 0));
+  $('grid').replaceChildren(...items.map((it) => {
+    const b = el('button', { className: 'item', 'aria-label': it.name || 'Media file' },
+      el('img', { src: it.thumb || 'icon.png', alt: '', onerror: (e) => { e.target.onerror = null; e.target.src = 'icon.png'; } }));
+    if (pickType === 'video') b.append(el('span', { textContent: clock(it.duration) }));
+    b.append(el('small', { textContent: it.name || '' }));
+    b.onclick = () => onPick(it);
+    return b;
+  }));
+  $('pickMsg').textContent = items.length ? '' : query ? 'এই নামে কোনো media নেই' : offset ? '' : 'কিছু পাওয়া যায়নি';
+}
+for (const id of ['mediaSearch', 'mediaSort']) $(id).addEventListener(id === 'mediaSearch' ? 'input' : 'change', renderPicker);
 async function loadMore() {
   const run = pickRun;
   $('pickMsg').textContent = 'লোড হচ্ছে…'; $('more').hidden = true;
@@ -140,14 +222,9 @@ async function loadMore() {
     const { items, more } = await Media.list({ type: pickType, offset, limit: 30 });
     if (run !== pickRun) return;
     offset += items.length;
-    for (const it of items) {
-      const b = el('button', { className: 'item' }, el('img', { src: it.thumb || 'icon.png', alt: '', onerror: (e) => { e.target.onerror = null; e.target.src = 'icon.png'; } }));
-      if (pickType === 'video') b.append(el('span', { textContent: clock(it.duration) }));
-      b.onclick = () => onPick(it);
-      $('grid').append(b);
-    }
+    pickerItems.push(...items);
     $('more').hidden = !more;
-    $('pickMsg').textContent = offset ? '' : 'কিছু পাওয়া যায়নি';
+    renderPicker();
   } catch (e) {
     $('pickMsg').textContent = e.message === 'permission' ? 'ফোনের Settings > Apps > CSM Caption > Permissions থেকে Photos and videos অনুমতি দিন' : e.message;
   }
@@ -155,19 +232,179 @@ async function loadMore() {
 $('more').onclick = loadMore;
 $('newProject').onclick = () => openPicker('video', startProject);
 
+let pendingMedia = null, activeTemplateCategory = '', savedTemplates = { mine: [], community: [] };
 async function startProject(it) {
   if (it.size > 100e6) return toast('ফাইল ১০০MB-এর বেশি');
   if (it.duration > 300) return toast('ভিডিও ৫ মিনিটের বেশি');
+  pendingMedia = it;
+  $('templateSetup').hidden = false;
+  $('templateMessage').textContent = '';
+  $('templateTitle').textContent = 'কোন style-এ বানাবেন?';
+  $('templateHint').textContent = 'Category বেছে নিন—caption, font ও video settings একসঙ্গে apply হবে।';
+  showTemplateCategories();
+}
+
+function showTemplateCategories() {
+  $('templateTitle').textContent = 'কোন style-এ বানাবেন?';
+  $('templateHint').textContent = 'Category বেছে নিন—caption, font ও video settings একসঙ্গে apply হবে।';
+  $('templateMessage').textContent = '';
+  $('templateCategories').hidden = false;
+  $('templateGallery').hidden = true;
+  $('templateBack').hidden = true;
+  $('templateCategories').replaceChildren(...TEMPLATE_CATEGORIES.map((category) => el('button', {
+    className: 'template-category', type: 'button', onclick: () => openTemplateCategory(category),
+  }, el('span', { className: 'template-category-icon', textContent: category.id === 'community' ? '✦' : category.title.slice(0, 1) }),
+  el('span', { className: 'template-category-copy' }, el('b', { textContent: category.title }), el('small', { textContent: category.detail })),
+  el('span', { className: 'template-category-arrow', textContent: '›' }))));
+}
+function templateApi(body) {
+  return apiFetch('/api/templates', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+}
+async function deleteTemplate(id) {
+  if (!confirm('এই Custom Template মুছবেন?')) return;
+  try {
+    await templateApi({ op: 'delete', id });
+    await openTemplateCategory(TEMPLATE_CATEGORIES.find((item) => item.id === activeTemplateCategory));
+  } catch (error) { toast(`❌ ${error.message}`); }
+}
+async function setTemplatePublished(template, publish) {
+  const action = publish ? 'আবার public' : 'private';
+  if (!confirm(`Template-টি ${action} করবেন?`)) return;
+  try {
+    await templateApi({ op: 'save', id: template.id, template, publish });
+    await openTemplateCategory(TEMPLATE_CATEGORIES.find((item) => item.id === activeTemplateCategory));
+  } catch (error) { toast(`❌ ${error.message}`); }
+}
+async function reportTemplate(id) {
+  if (!confirm('এই public template report করবেন?')) return;
+  try {
+    const result = await templateApi({ op: 'report', id });
+    toast(result.hidden ? 'Report review-এর জন্য template লুকানো হয়েছে' : 'Report পাঠানো হয়েছে');
+    await openTemplateCategory(TEMPLATE_CATEGORIES.find((item) => item.id === activeTemplateCategory));
+  } catch (error) { toast(`❌ ${error.message}`); }
+}
+function openSaveTemplate() {
+  $('saveTemplateError').textContent = '';
+  $('customTemplateName').value = `${P.templateName || TEMPLATES[style.template]?.name || 'My'} Style`.slice(0, 32);
+  $('customTemplatePublish').checked = false;
+  $('customTemplateCategory').value = P.edit.ratio === 'original' ? 'long-music' : 'short';
+  $('saveTemplateDialog').hidden = false;
+  $('customTemplateName').focus();
+}
+$('saveTemplateClose').onclick = () => { $('saveTemplateDialog').hidden = true; };
+$('saveTemplateDialog').addEventListener('click', (event) => {
+  if (event.target === $('saveTemplateDialog')) $('saveTemplateDialog').hidden = true;
+});
+$('saveTemplateForm').onsubmit = async (event) => {
+  event.preventDefault();
+  const name = $('customTemplateName').value.trim();
+  if (!name || !P) return;
+  const styleKeys = ['template', 'font', 'color', 'highlight', 'anim', 'size', 'x', 'y', 'per', 'letter', 'word', 'lineGap', 'stroke', 'strokeColor', 'shadow', 'shadowColor'];
+  const template = {
+    name, description: 'Custom video caption style', category: $('customTemplateCategory').value,
+    style: Object.fromEntries(styleKeys.map((key) => [key, style[key]])),
+    edit: { ratio: P.edit.ratio, intro: P.edit.intro, outro: P.edit.outro },
+  };
+  const publish = $('customTemplatePublish').checked;
+  const submit = $('saveTemplateForm').querySelector('[type=submit]');
+  submit.disabled = true;
+  $('saveTemplateError').textContent = 'Cloud-এ save হচ্ছে…';
+  try {
+    const result = await templateApi({ op: 'save', id: newId(), template, publish });
+    savedTemplates.mine.unshift(result.template);
+    if (publish) savedTemplates.community.unshift(result.template);
+    $('saveTemplateDialog').hidden = true;
+    toast(publish ? 'Template save ও publish হয়েছে' : 'নিজের cloud template save হয়েছে');
+  } catch (error) {
+    $('saveTemplateError').textContent = error.message;
+  } finally { submit.disabled = false; }
+};
+
+function closeTemplateChooser(clear = true) {
+  $('templateSetup').hidden = true;
+  if (clear) pendingMedia = null;
+}
+
+async function openTemplateCategory(category) {
+  activeTemplateCategory = category.id;
+  $('templateCategories').hidden = true;
+  $('templateGallery').hidden = false;
+  $('templateBack').hidden = false;
+  $('templateTitle').textContent = category.title;
+  $('templateHint').textContent = category.detail;
+  $('templateMessage').textContent = '';
+  let templates = STARTER_TEMPLATES.filter((template) => template.category === category.id);
+  if (category.id === 'community') {
+    $('templateMessage').textContent = 'Cloud library লোড হচ্ছে…';
+    try {
+      savedTemplates = await apiFetch('/api/templates');
+      const mineIds = new Set((savedTemplates.mine || []).map((template) => template.id));
+      templates = [
+        ...(savedTemplates.mine || []).map((template) => ({ ...template, custom: true, ownerType: 'mine' })),
+        ...(savedTemplates.community || []).filter((template) => !mineIds.has(template.id)).map((template) => ({ ...template, custom: true, ownerType: 'community' })),
+      ];
+      $('templateMessage').textContent = '';
+    } catch (error) {
+      templates = [];
+      $('templateMessage').textContent = `Cloud template লোড হয়নি: ${error.message}`;
+    }
+  }
+  const cards = templates.map((template) => {
+    const categoryName = TEMPLATE_CATEGORIES.find((item) => item.id === template.category)?.title || 'Community';
+    const use = el('button', { type: 'button', className: 'template-use primary small', textContent: 'এই template নিন', onclick: () => launchTemplate(template) });
+    const content = el('div', { className: 'template-card-copy' },
+      el('small', { textContent: categoryName }),
+      el('b', { textContent: template.name }),
+      el('span', { textContent: template.description || 'Caption ও video style একসঙ্গে apply হবে' }));
+    const preview = el('div', { className: 'template-option-look' }, el('span', { textContent: 'Aa' }), el('i'));
+    const previewColor = template.style?.highlight;
+    if (typeof previewColor === 'string' && /^#[\da-f]{3,8}$/i.test(previewColor)) preview.querySelector('i').style.background = `linear-gradient(90deg,${previewColor},#ffffff)`;
+    const card = el('article', { className: 'template-option' }, preview, content, use);
+    if (template.custom && template.ownerType === 'mine') {
+      if (template.published) card.append(el('button', {
+        type: 'button', className: 'mini template-publish-toggle',
+        textContent: template.hidden ? 'আবার Publish' : 'Private করুন',
+        onclick: () => setTemplatePublished(template, !!template.hidden),
+      }));
+      card.append(el('button', { type: 'button', className: 'mini template-delete', textContent: 'মুছুন', onclick: () => deleteTemplate(template.id) }));
+      if (template.hidden) card.classList.add('template-hidden');
+    } else if (template.custom && template.ownerType === 'community') {
+      card.append(el('button', { type: 'button', className: 'mini template-report', textContent: 'Report', onclick: () => reportTemplate(template.id) }));
+    }
+    return card;
+  });
+  if (category.id === 'community') {
+    cards.unshift(el('article', { className: 'template-create-card' },
+      el('b', { textContent: 'নিজের style বানান' }),
+      el('span', { textContent: 'Editor-এ font, caption ও ratio customize করে নিজের cloud template save করুন।' }),
+      el('button', { type: 'button', className: 'ghost small', textContent: 'Custom template তৈরি', onclick: () => launchTemplate(null, false) })));
+  }
+  $('templateGallery').replaceChildren(...cards);
+  if (!cards.length) $('templateGallery').append(el('p', { className: 'dim', textContent: 'এই category-তে template নেই।' }));
+}
+
+async function launchTemplate(template, autoCaption = true) {
+  const item = pendingMedia;
+  if (!item) return;
+  closeTemplateChooser();
   $('pickMsg').textContent = 'খোলা হচ্ছে…';
   try {
-    const { path } = await Media.open({ uri: it.uri, slot: 'video' });
-    P = { uri: it.uri, name: it.name, job: newId(), path, src: Cap.convertFileSrc(path), thumb: it.thumb, duration: it.duration, lines: [], edit: newEdit(it.duration), hasAudio: true, fontId: null, sel: -1, layers: [], wm: Math.floor(Math.random() * 4), pick: -1, music: null, voices: [] };
-    if (style.font === 'CsmCustom') style.font = 'auto';
+    const { path } = await Media.open({ uri: item.uri, slot: 'video' });
+    if (template) Object.assign(style, DEFAULT_STYLE, template.style);
+    P = {
+      uri: item.uri, name: item.name, job: newId(), path, src: Cap.convertFileSrc(path), thumb: item.thumb,
+      duration: item.duration, lines: [], edit: { ...newEdit(item.duration), ...(template?.edit || {}) },
+      hasAudio: true, fontId: null, sel: -1, layers: [], wm: Math.floor(Math.random() * 4), pick: -1,
+      music: null, voices: [], templateId: template?.id || '', templateName: template?.name || '',
+      templateAutoCaption: !!template && autoCaption,
+    };
+    $('editorProjectName').textContent = item.name || 'New project';
     vid.src = P.src;
     $('film').replaceChildren(); $('music').removeAttribute('src');
+    $('ratioLabel').textContent = P.edit.ratio === 'original' ? 'Original' : P.edit.ratio;
     history.replaceState({ name: 'editor' }, ''); show('editor', false);
     drawTimeline(); applyLook();
-  } catch (e) { toast('❌ ' + e.message); }
+  } catch (e) { pendingMedia = item; toast('❌ ' + e.message); }
 }
 
 /* ---------- player ---------- */
@@ -191,10 +428,16 @@ vid.onloadedmetadata = async () => {
   const job = P.job, count = clamp(Math.ceil(P.duration), 6, 30);
   try {
     const { frames, hasAudio } = await Media.frames({ path: P.path, count });
+    if (P.job !== job) return;
     P.hasAudio = hasAudio;
-    if (P.job === job && !P.thumb) P.thumb = frames[0];
+    if (!P.thumb) P.thumb = frames[0];
     if (P.job === job) $('film').replaceChildren(...frames.map((f) => { const i = el('i'); i.style.backgroundImage = `url(${f})`; return i; }));
   } catch {}
+  if (P?.job === job && P.templateAutoCaption) {
+    P.templateAutoCaption = false;
+    if (P.hasAudio) openCaptionSetup();
+    else toast('Template apply হয়েছে, তবে ভিডিওতে audio নেই—caption তৈরি করা যাবে না।');
+  }
 };
 const toggle = () => {
   if (!vid.paused) return vid.pause();
@@ -211,6 +454,18 @@ vid.onpause = () => ($('play').innerHTML = icon('play'));
 /* ---------- timeline ---------- */
 let autoScroll = -1;
 const span = (l) => [l[0].s, l[l.length - 1].e];
+const waveformCache = new WeakMap();
+function waveformPeaks(buffer) {
+  if (waveformCache.has(buffer)) return waveformCache.get(buffer);
+  const channels = Array.from({ length: buffer.numberOfChannels }, (_, i) => buffer.getChannelData(i));
+  const peaks = new Float32Array(Math.max(1, Math.ceil(buffer.duration * 10)));
+  for (let bin = 0; bin < peaks.length; bin++) {
+    const from = Math.floor(bin * buffer.length / peaks.length), to = Math.max(from + 1, Math.floor((bin + 1) * buffer.length / peaks.length));
+    for (const channel of channels) for (let i = from; i < to; i++) peaks[bin] = Math.max(peaks[bin], Math.abs(channel[i]));
+  }
+  waveformCache.set(buffer, peaks);
+  return peaks;
+}
 $('scroll').onscroll = () => {
   if (!P || !vid.paused || Math.abs($('scroll').scrollLeft - autoScroll) < 2) return;
   vid.currentTime = clamp($('scroll').scrollLeft / PPS, 0, P.duration);
@@ -219,13 +474,42 @@ $('scroll').ontouchstart = () => vid.pause();
 
 function drawTimeline() {
   if (!P) return;
-  $('track').style.width = P.duration * PPS + 'px';
+  $('track').style.width = P.duration * PPS + 70 + 'px';
   $('film').querySelectorAll('b').forEach((b) => b.remove());
   for (const [a, b] of [[0, P.edit.start], [P.edit.end, P.duration]]) {
     if (b - a < 0.05) continue;
     const shade = el('b'); shade.style.left = a * PPS + 'px'; shade.style.width = (b - a) * PPS + 'px'; $('film').append(shade);
   }
   $('caps').replaceChildren(...P.lines.map(block));
+  const tracks = P.layers.map((layer, i) => ({
+    label: `${layer.type === 'image' ? 'Image' : layer.type === 'emoji' || layer.type === 'badge' ? 'Sticker' : 'Text'} ${i + 1}`,
+    name: layer.type === 'image' ? 'Image overlay' : layer.text || 'Sticker',
+    start: layer.start, end: layer.end, selected: P.pick === i,
+    open: () => { P.pick = i; vid.currentTime = layer.start + 0.01; drawTimeline(); openPanel(layer.type === 'text' ? 'title' : 'sticker'); },
+  }));
+  if (P.music) tracks.push({ label: 'Music', name: P.music.name || 'Audio track', start: P.edit.start, end: P.edit.end, audio: true, buffer: P.music.buffer, open: () => openPanel('music') });
+  P.voices.forEach((voice, i) => tracks.push({
+    label: `Voice ${i + 1}`, name: `Voiceover · ${voice.buffer.duration.toFixed(1)}s`, start: voice.t,
+    end: Math.min(P.duration, voice.t + voice.buffer.duration), audio: true, buffer: voice.buffer, open: () => openPanel('voice'),
+  }));
+  $('layers').replaceChildren(...tracks.map((track) => {
+    const item = el('div', { className: 'layer-track' + (track.selected ? ' selected' : '') + (track.audio ? ' audio-track' : '') });
+    item.append(el('span', { className: 'layer-name', textContent: track.label }));
+    const bar = el('button', { className: 'layer-bar', type: 'button', title: track.name, 'aria-label': track.name });
+    if (track.buffer) {
+      const peaks = waveformPeaks(track.buffer), wave = el('canvas', { className: 'layer-waveform', width: peaks.length, height: 24, 'aria-hidden': 'true' });
+      const context = wave.getContext('2d');
+      context.fillStyle = 'rgba(255,255,255,.72)';
+      peaks.forEach((peak, i) => { const height = Math.max(2, peak * 22); context.fillRect(i, (24 - height) / 2, 1, height); });
+      bar.append(wave);
+    }
+    bar.append(el('span', { className: 'layer-bar-label', textContent: track.name }));
+    bar.style.left = `${track.start * PPS}px`;
+    bar.style.width = `${Math.max(28, (track.end - track.start) * PPS)}px`;
+    bar.onclick = track.open;
+    item.append(bar);
+    return item;
+  }));
 }
 function block(line, i) {
   const [s, e] = span(line);
@@ -476,6 +760,7 @@ function addLayer(layer) {
   const t = vid.currentTime;
   P.layers.push({ x: 0.5, y: 0.3, start: t < P.edit.end - 0.5 ? t : P.edit.start, end: P.edit.end, ...layer });
   P.pick = P.layers.length - 1;
+  drawTimeline();
 }
 function layerControls(types) {
   const list = P.layers.map((l, i) => [l, i]).filter(([l]) => types.includes(l.type));
@@ -483,16 +768,16 @@ function layerControls(types) {
   if (!types.includes(P.layers[P.pick]?.type)) P.pick = list[list.length - 1][1];
   const l = P.layers[P.pick], name = (x) => (x.type === 'image' ? 'ছবি' : x.type === 'badge' ? BADGES[x.text][0] : x.text.slice(0, 12) || '…');
   return [
-    el('div', { className: 'chips' }, ...list.map(([x, i]) => el('button', { textContent: name(x), className: i === P.pick ? 'on' : '', onclick: () => { P.pick = i; vid.currentTime = x.start + 0.01; redo(); } }))),
+    el('div', { className: 'chips' }, ...list.map(([x, i]) => el('button', { textContent: name(x), className: i === P.pick ? 'on' : '', onclick: () => { P.pick = i; vid.currentTime = x.start + 0.01; drawTimeline(); redo(); } }))),
     ...(l.type === 'text' ? [
       el('div', { className: 'line' }, el('input', { type: 'text', value: l.text, oninput: (e) => (l.text = e.target.value), onchange: redo })),
-      el('div', { className: 'chips' }, ...Object.entries(FONTS).map(([k, v]) => el('button', { textContent: v, className: l.font === k ? 'on' : '', onclick: () => { l.font = k; redo(); } }))),
+      el('div', { className: 'chips' }, ...Object.entries({ ...FONTS, ...Object.fromEntries(fontLibrary.map((font) => [font.family, font.name])) }).map(([k, v]) => el('button', { textContent: v, className: l.font === k ? 'on' : '', onclick: () => { l.font = k; redo(); } }))),
       colorRow('রং', l.color, (c) => (l.color = c)), colorRow('পটভূমি', l.bg, (c) => (l.bg = c)),
     ] : []),
     slider('সাইজ', l.size, 4, l.type === 'image' ? 90 : 30, 0.5, (v) => (l.size = v)),
-    slider('শুরু', l.start, 0, P.duration, 0.1, (v) => { l.start = Math.min(v, l.end - 0.2); vid.currentTime = l.start + 0.01; }),
-    slider('শেষ', l.end, 0, P.duration, 0.1, (v) => { l.end = Math.max(v, l.start + 0.2); vid.currentTime = l.end - 0.01; }),
-    ghost('এটা সরান', () => { P.layers.splice(P.pick, 1); P.pick = -1; redo(); }),
+    slider('শুরু', l.start, 0, P.duration, 0.1, (v) => { l.start = Math.min(v, l.end - 0.2); vid.currentTime = l.start + 0.01; drawTimeline(); }),
+    slider('শেষ', l.end, 0, P.duration, 0.1, (v) => { l.end = Math.max(v, l.start + 0.2); vid.currentTime = l.end - 0.01; drawTimeline(); }),
+    ghost('এটা সরান', () => { P.layers.splice(P.pick, 1); P.pick = -1; drawTimeline(); redo(); }),
   ];
 }
 
@@ -514,6 +799,7 @@ const PANELS = {
       el('input', { type: 'text', value: l.map((w) => w.w).join(' '), onfocus: () => (vid.currentTime = l[0].s + 0.01), onchange: (e) => { retext(i, e.target.value); openPanel('text'); } }))),
   ],
   style: () => [
+    ghost('এই style-টি Custom Template হিসেবে save করুন', openSaveTemplate),
     ...[...new Set(Object.values(TEMPLATES).map((t) => t.group))].flatMap((g) => [dim(g),
       el('div', { className: 'chips' }, ...Object.keys(TEMPLATES).filter((k) => TEMPLATES[k].group === g).map(templateCard))]),
     slider('সাইজ', style.size, 4, 16, 0.5, (v) => (style.size = v)),
@@ -530,8 +816,9 @@ const PANELS = {
   ],
   anim: () => [chips(ANIMS, style.anim, (v) => (style.anim = v)), dim('Play চাপলে animation দেখা যাবে।')],
   font: () => [
-    chips({ auto: 'Template-এর font', ...FONTS, ...(P.fontId ? { CsmCustom: P.fontName } : {}) }, style.font, (v) => (style.font = v)),
-    ghost('+ নিজের font (.ttf / .otf)', () => $('fontInput').click()),
+    chips({ auto: 'Template-এর font', ...FONTS, ...Object.fromEntries(fontLibrary.map((font) => [font.family, `${font.shared ? '★ ' : ''}${font.name}`])) }, style.font, (v) => (style.font = v)),
+    ghost('+ Font upload করুন (.ttf / .otf)', () => { $('fontInput').dataset.shared = ''; $('fontInput').click(); }),
+    dim('Admin font সবসময় library-র শুরুতে দেখানো হয়।'),
   ],
   title: () => [
     ghost('+ নতুন লেখা', () => { addLayer({ type: 'text', text: 'আপনার লেখা', size: 9, color: '#ffffff', bg: '', font: 'CsmHind' }); redo(); }),
@@ -548,7 +835,7 @@ const PANELS = {
     ...(P.music ? [
       slider('গানের আওয়াজ', P.music.volume, 0, 1, 0.05, (v) => (P.music.volume = v)),
       el('label', { className: 'row' }, el('input', { type: 'checkbox', checked: P.music.duck, onchange: (e) => (P.music.duck = e.target.checked) }), el('span', { className: 'wide', textContent: 'কথা বলার সময় গান আস্তে হবে' })),
-      ghost('গান সরান', () => { P.music = null; $('music').removeAttribute('src'); redo(); }),
+      ghost('গান সরান', () => { P.music = null; $('music').removeAttribute('src'); drawTimeline(); redo(); }),
     ] : []),
     slider('আসল আওয়াজ', P.edit.volume, 0, 2, 0.1, (v) => (P.edit.volume = v)),
   ],
@@ -556,7 +843,7 @@ const PANELS = {
     ghost(recorder ? '■ রেকর্ড বন্ধ করুন' : '● এই জায়গা থেকে রেকর্ড করুন', () => (recorder ? stopRecording() : startRecording())),
     ...P.voices.map((v, i) => el('div', { className: 'row' }, el('span', { textContent: `${clock(v.t)} (${v.buffer.duration.toFixed(1)}s)` }),
       el('input', { type: 'range', min: 0, max: 2, step: 0.1, value: v.volume, oninput: (e) => (v.volume = +e.target.value) }),
-      el('button', { className: 'mini', textContent: '✕', onclick: () => { v.audio.pause(); P.voices.splice(i, 1); redo(); } }))),
+      el('button', { className: 'mini', textContent: '✕', onclick: () => { v.audio.pause(); P.voices.splice(i, 1); drawTimeline(); redo(); } }))),
     dim('রেকর্ডের সময় ভিডিওর আওয়াজ বন্ধ থাকবে।'),
   ],
   filter: () => [
@@ -568,6 +855,7 @@ const PANELS = {
     ghost('Reset', () => { P.edit.adjust = {}; redo(); }),
   ],
   trans: () => [
+    dim('এই project-এর একমাত্র video clip-এ transition পুরো clip-জুড়ে প্রযোজ্য।'),
     dim('শুরুতে'), chips({ none: 'নেই', black: 'Fade (কালো)', white: 'Flash (সাদা)', zoom: 'Zoom in' }, P.edit.intro, (v) => { P.edit.intro = v; vid.currentTime = P.edit.start; vid.play(); }),
     dim('শেষে'), chips({ none: 'নেই', black: 'Fade (কালো)', white: 'Fade (সাদা)' }, P.edit.outro, (v) => { P.edit.outro = v; vid.currentTime = Math.max(P.edit.start, P.edit.end - 1.2); vid.play(); }),
   ],
@@ -580,7 +868,7 @@ const PANELS = {
     chips({ 0.5: '0.5x', 0.75: '0.75x', 1: '1x', 1.25: '1.25x', 1.5: '1.5x', 2: '2x' }, P.edit.speed, (v) => (P.edit.speed = +v)),
     slider('আওয়াজ', P.edit.volume, 0, 2, 0.1, (v) => (P.edit.volume = v)),
   ],
-  crop: () => [chips({ original: 'Original', '9:16': '9:16 Reels', '1:1': '1:1', '4:5': '4:5', '16:9': '16:9' }, P.edit.ratio, (v) => { P.edit.ratio = v; fit(); })],
+  crop: () => [chips({ original: 'Original', '9:16': '9:16 Reels', '1:1': '1:1', '4:5': '4:5', '16:9': '16:9' }, P.edit.ratio, (v) => { P.edit.ratio = v; $('ratioLabel').textContent = v === 'original' ? 'Original' : v; fit(); })],
 };
 let panel = '';
 function openPanel(name) {
@@ -684,6 +972,14 @@ function openCaptionSetup() {
   $('captionSetup').hidden = false;
 }
 function closeCaptionSetup() { $('captionSetup').hidden = true; }
+$('exportSetup').addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') $('exportSetup').hidden = true;
+});
+$('templateClose').onclick = () => closeTemplateChooser();
+$('templateBack').onclick = showTemplateCategories;
+$('captionSetup').addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') closeCaptionSetup();
+});
 $('captionClose').onclick = closeCaptionSetup;
 $('captionBack').onclick = () => { if (captionStep > 0) { captionStep--; renderCaptionStep(); } };
 $('captionNext').onclick = () => {
@@ -753,14 +1049,49 @@ $('fontInput').onchange = async () => {
   $('fontInput').value = '';
   if (!file) return;
   if (!/\.(ttf|otf)$/i.test(file.name) || file.size > 10e6) return toast('১০MB-এর ছোট .ttf বা .otf দিন');
+  const shared = $('fontInput').dataset.shared === 'true';
+  $('fontInput').dataset.shared = '';
+  const id = newId(), family = `CsmUploaded${id}`;
   try {
-    const face = new FontFace('CsmCustom', await file.arrayBuffer());
+    const face = new FontFace(family, await file.arrayBuffer());
     await face.load();
-    for (const f of document.fonts) if (f.family === 'CsmCustom') document.fonts.delete(f);
     document.fonts.add(face);
-    Object.assign(P, { fontId: newId(), fontBlob: file, fontName: file.name.replace(/\.\w+$/, '') });
-    style.font = 'CsmCustom'; applyLook(); openPanel('font');
-  } catch { toast('Font ফাইলটা পড়া যায়নি'); }
+    if (P) {
+      Object.assign(P, { fontId: id, fontBlob: file, fontName: file.name.replace(/\.\w+$/, '') });
+      style.font = family; applyLook(); openPanel('font');
+    }
+  } catch { return toast('Font ফাইলটা পড়া যায়নি'); }
+  try {
+    const signed = await apiFetch('/api/fonts', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ op: 'sign', id, name: file.name, bytes: file.size, shared }),
+    });
+    const form = new FormData();
+    Object.entries(signed.upload).forEach(([key, value]) => form.append(key, value));
+    form.append('file', file);
+    await new Promise((resolve, reject) => {
+      const request = new XMLHttpRequest();
+      request.open('POST', `https://api.cloudinary.com/v1_1/${signed.cloud}/raw/upload`);
+      request.upload.onprogress = (event) => {
+        if (event.lengthComputable) toast(`Font upload হচ্ছে · ${Math.round(event.loaded / event.total * 100)}%`);
+      };
+      request.onerror = () => reject(new Error('Cloudinary-তে পৌঁছানো যায়নি'));
+      request.onload = () => {
+        if (request.status < 200 || request.status >= 300) return reject(new Error(`Cloudinary upload error ${request.status}`));
+        resolve();
+      };
+      request.send(form);
+    });
+    const { font } = await apiFetch('/api/fonts', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ op: 'commit', id, name: file.name, shared }),
+    });
+    if (font.family !== family) throw new Error('Font family server-এ মেলেনি');
+    await loadFontLibrary();
+    toast(shared ? 'Admin font সব user-এর library-তে যোগ হয়েছে ✅' : 'Font আপনার library-তে স্থায়ীভাবে save হয়েছে ✅');
+  } catch (error) {
+    toast(`❌ Font local preview চলছে, কিন্তু cloud save হয়নি: ${error.message}`);
+  }
 };
 async function pickImage(it) {
   try {
@@ -787,6 +1118,7 @@ $('musicInput').onchange = async () => {
     const buffer = await decodeAudio(await file.arrayBuffer());
     P.music = { blob: file, buffer, name: file.name.slice(0, 24), volume: 0.35, duck: true };
     $('music').src = URL.createObjectURL(file);
+    drawTimeline();
     openPanel('music');
   } catch { toast('গানটা পড়া যায়নি'); }
 };
@@ -811,7 +1143,7 @@ async function startRecording() {
         const buffer = await decodeAudio(await blob.arrayBuffer());
         project.voices.push({ blob, t, buffer, volume: 1, audio: new Audio(URL.createObjectURL(blob)) });
       } catch { toast('রেকর্ডটা পড়া যায়নি'); }
-      if (project === P && panel === 'voice') openPanel('voice');
+      if (project === P) { drawTimeline(); if (panel === 'voice') openPanel('voice'); }
     };
     vid.muted = true; recorder.start(); vid.play(); openPanel('voice');
   } catch { recording = false; toast('মাইকের অনুমতি দিন'); }
@@ -908,7 +1240,12 @@ async function buildAudio(me, dir, start, end, check) {
   return out;
 }
 
-$('export').onclick = () => job(async (me, check) => {
+$('export').onclick = () => { $('exportSetup').hidden = false; };
+$('exportClose').onclick = () => { $('exportSetup').hidden = true; };
+$('exportSetup').addEventListener('click', (e) => { if (e.target === $('exportSetup')) $('exportSetup').hidden = true; });
+$('exportStart').onclick = () => {
+  $('exportSetup').hidden = true;
+  job(async (me, check) => {
   stopRecording(); $('music').pause();
   progress('প্রস্তুত হচ্ছে', null);
   const [width, height] = targetSize(vid.videoWidth, vid.videoHeight, P.edit.ratio, +$('res').value);
@@ -939,7 +1276,8 @@ $('export').onclick = () => job(async (me, check) => {
   P.url = dst;
   $('doneThumb').src = P.thumb; $('save').disabled = false;
   show('done');
-});
+  });
+};
 
 $('save').onclick = async () => {
   $('save').disabled = true; $('ringThumb').src = P.thumb; $('cancel').hidden = true;
@@ -959,4 +1297,7 @@ Media?.addListener('renderProgress', (e) => { if (task) progress($('stage_text')
 frame();
 history.replaceState({ name: 'lock' }, '');
 setSession(session);
-if (session) { history.replaceState({ name: 'home' }, ''); show('home', false); }
+if (session) {
+  history.replaceState({ name: 'home' }, ''); show('home', false);
+  refreshProfile().catch((error) => toast(`❌ ${error.message}`));
+}

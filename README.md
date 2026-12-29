@@ -6,14 +6,19 @@ Android video editor with an in-app guided caption flow. When a user taps **AI C
 2. Caption engine: Gemini or Worker AI.
 3. Server: a numbered Gemini key or Cloudflare Worker account.
 
-The selected server is used for the complete run. Progress and per-chunk results are shown while captions are generated; errors and server responses are also saved in Settings > Bug log.
+The selected server is used for the complete run. Captions are proofread for spelling, punctuation, and capitalization without changing word timing. Progress and per-chunk results are shown while captions are generated; errors and server responses are also saved in Settings > Bug log.
 
 ## Features
 
+- Branded animated launch splash with a matching Android system splash.
+- One-tap Music Reel, Long Music Video, Short/Reel, and Status templates that apply caption styling, font, ratio, and transitions before caption generation.
+- Custom templates sync to the signed-in account; publishing adds them to the community gallery with report-based auto-hiding and per-account rate limits.
 - 22 caption templates, 6 animations, and Bengali fonts.
-- Video filters, adjustments, transitions, text, stickers, music, and voiceover.
+- Video filters, adjustments, transitions, text, stickers, music, and voiceover; audio timeline tracks include waveforms.
 - On-device video editing and export; only short audio chunks are sent to the selected caption service.
 - Drafts, cloud backup, and export progress.
+- Persistent personal fonts, with admin-shared fonts shown first in the library.
+- In-app admin notifications when a new account is created.
 
 ## Build and deploy
 
@@ -30,7 +35,8 @@ The workflow deploys Workers, generates the app's runtime server counts, builds 
 ## Main code
 
 - `www/app.js` — editor, guided caption selection, progress, and export.
+- `www/templates.js` — lightweight built-in video template presets.
 - `www/draft.js` — drafts, bug logs, and admin tools.
 - `www/style.css` / `www/index.html` — app UI.
-- `worker/worker.js` — authenticated caption API and Gemini/Worker AI routing.
+- `worker/worker.js` — authenticated caption, font-library, backup, and admin APIs.
 - `native/CsmMediaPlugin.java` — Media3 video processing.

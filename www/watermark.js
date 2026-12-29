@@ -32,13 +32,9 @@ function askPin() {
     if (!/^\d{6}$/.test(input.value)) return (msg.textContent = '6 সংখ্যার PIN দিন');
     ok.disabled = true; msg.textContent = '';
     try {
-      const r = await fetch(`${apiBase()}/api/unlock`, {
-        method: 'POST',
-        headers: { authorization: `Bearer ${await token()}`, 'content-type': 'application/json' },
-        body: JSON.stringify({ pin: input.value }),
+      await apiFetch('/api/unlock', {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ pin: input.value }),
       });
-      const data = await r.json().catch(() => ({ error: `Error ${r.status}` }));
-      if (data.error) throw new Error(data.error);
       store.set('nowm', session.email); box.remove(); toast('ওয়াটারমার্ক সরানো হয়েছে ✅');
     } catch (e) { msg.textContent = e.message; ok.disabled = false; }
   };

@@ -74,13 +74,19 @@ async function change(env, uid, fn) {
   throw new Error('আবার চেষ্টা করুন');
 }
 const PROMPTS = { bn: 'নিচে শুদ্ধ বাংলা বানানে কথাগুলো লেখা হলো। যেমন: আপনি কেমন আছেন? আজকের ভিডিওতে আমরা দেখব।', en: 'Clear English with correct spelling and punctuation.' };
-const FIXER = 'You proofread speech-to-text captions. Fix only spelling mistakes and obviously misheard words, using the context. Never translate, add, remove, merge or split words. Input is a JSON array of words. Reply with only a JSON array of exactly the same length.';
-async function polish(env, words) {
+const FIXER = 'You proofread speech-to-text captions. Preserve the spoken language and its natural style. Fix spelling mistakes and obvious speech-recognition errors using context; correct punctuation and capitalization. Keep names and numbers faithful to the audio and do not guess uncertain spellings. Never translate, paraphrase, add, remove, merge or split words. Preserve one output item for every input item in the same order and timing. Put punctuation on the relevant word. Input is a JSON array of word strings. Reply with only a JSON array of exactly the same length.';
+async function polish(env, words, lang, log) {
   try {
-    const r = await env.AI.run('@cf/meta/llama-3.3-70b-instruct-fp8-fast', { messages: [{ role: 'system', content: FIXER }, { role: 'user', content: JSON.stringify(words.map((x) => x.w)) }], max_tokens: 2048, temperature: 0 });
+    const language = lang === 'bn' ? 'Write in standard Bengali script.' : lang === 'hinglish' ? 'Correct Hindi speech in Devanagari; it will be transliterated to Hinglish after proofreading.' : 'Write in the spoken language.';
+    const r = await env.AI.run('@cf/meta/llama-3.3-70b-instruct-fp8-fast', { messages: [{ role: 'system', content: `${FIXER} ${language}` }, { role: 'user', content: JSON.stringify(words.map((x) => x.w)) }], max_tokens: 2048, temperature: 0 });
     const out = Array.isArray(r.response) ? r.response : JSON.parse(r.response.match(/\[[\s\S]*\]/)[0]);
-    if (out.length === words.length) words.forEach((x, i) => { if (typeof out[i] === 'string' && out[i].trim()) x.w = out[i].trim(); });
-  } catch {} // ঠিক করা না গেলে Whisper-এর লেখাই থাকবে
+    if (!Array.isArray(out) || out.length !== words.length || out.some((word) => typeof word !== 'string')) {
+      log.push('Caption polish বাদ: word-count/response format মেলেনি');
+      return;
+    }
+    words.forEach((x, i) => { if (out[i].trim()) x.w = out[i].trim(); });
+    log.push(`Caption polish সম্পন্ন · ${words.length}টি শব্দ, timing অপরিবর্তিত`);
+  } catch (error) { log.push(`Caption polish ব্যর্থ, মূল transcript রাখা হয়েছে: ${error.message}`); }
 }
 
 const GB = 1024 ** 3;
@@ -116,6 +122,244 @@ async function backup(env, uid, b) {
   return json({ ok: true });
 }
 
+async function fontsApi(env, uid, admin, req) {
+  const personalPath = `fonts/users/${uid}`;
+  if (req.method === 'GET') {
+    const [publicResponse, personalResponse] = await Promise.all([
+      db(env, 'fonts/public'), db(env, personalPath),
+    ]);
+    if (!publicResponse.ok || !personalResponse.ok) throw new Error('Font library লোড করা যায়নি');
+    const publicFonts = (await publicResponse.json()) || {};
+    const personalFonts = (await personalResponse.json()) || {};
+    return json({
+      fonts: [
+        ...Object.entries(publicFonts).map(([id, font]) => ({ id, ...font, shared: true })),
+        ...Object.entries(personalFonts).map(([id, font]) => ({ id, ...font, shared: false })),
+      ],
+      canShare: admin,
+    });
+  }
+  if (req.method !== 'POST') return json({ error: 'method not allowed' }, 405);
+
+  const body = await req.json();
+  if (!env.CL_CLOUD || !env.CL_KEY || !env.CL_SECRET) throw new Error('Cloudinary font storage configured নেই');
+  if (body.op === 'sign') {
+    const id = String(body.id || '');
+    const name = String(body.name || '').trim().slice(0, 60);
+    const bytes = Number(body.bytes);
+    if (!/^[a-f0-9]{32}$/.test(id) || !/\.(ttf|otf)$/i.test(name) || !Number.isSafeInteger(bytes) || bytes < 1 || bytes > 10 * 1024 * 1024)
+      return json({ error: 'Font file ভুল অথবা ১০MB-এর বেশি' }, 400);
+    const shared = admin && body.shared === true;
+    const owner = shared ? 'public' : uid;
+    const public_id = `csm-fonts/${owner}/${id}`;
+    return json({ id, name, shared, cloud: env.CL_CLOUD, owner, upload: await signed(env, public_id) });
+  }
+
+  const id = String(body.id || '');
+  if (!/^[a-f0-9]{32}$/.test(id)) return json({ error: 'Font ID ভুল' }, 400);
+  if (body.op === 'commit') {
+    const shared = admin && body.shared === true;
+    const owner = shared ? 'public' : uid;
+    const public_id = `csm-fonts/${owner}/${id}`;
+    const response = await fetch(`https://api.cloudinary.com/v1_1/${env.CL_CLOUD}/resources/raw/upload/${public_id}`, {
+      headers: { authorization: `Basic ${btoa(`${env.CL_KEY}:${env.CL_SECRET}`)}` },
+    });
+    const asset = await response.json();
+    if (!response.ok || !asset.bytes || asset.bytes > 10 * 1024 * 1024 || !asset.secure_url)
+      return json({ error: 'Cloudinary-তে font upload পাওয়া যায়নি' }, 400);
+    const name = String(body.name || asset.original_filename || '').trim().slice(0, 60);
+    if (!/\.(ttf|otf)$/i.test(name)) return json({ error: 'শুধু .ttf / .otf font গ্রহণ করা হয়' }, 400);
+    const font = {
+      name, family: `CsmUploaded${id}`, url: asset.secure_url, bytes: asset.bytes,
+      shared, owner: uid, at: Date.now(),
+    };
+    const saved = await db(env, `fonts/${owner === 'public' ? 'public' : `users/${uid}`}/${id}`, {
+      method: 'PUT', body: JSON.stringify(font),
+    });
+    if (!saved.ok) throw new Error('Font library-তে font save করা যায়নি');
+    return json({ ok: true, font: { id, ...font } });
+  }
+  if (body.op === 'delete') {
+    const [publicResponse, personalResponse] = await Promise.all([
+      db(env, `fonts/public/${id}`), db(env, `${personalPath}/${id}`),
+    ]);
+    if (!publicResponse.ok || !personalResponse.ok) throw new Error('Font access যাচাই করা যায়নি');
+    const publicFont = await publicResponse.json();
+    const personalFont = await personalResponse.json();
+    const font = publicFont && admin ? publicFont : personalFont;
+    if (!font) return json({ error: 'Font পাওয়া যায়নি বা অনুমতি নেই' }, 404);
+    const owner = publicFont && admin ? 'public' : uid;
+    const public_id = `csm-fonts/${owner}/${id}`;
+    const removed = await fetch(`https://api.cloudinary.com/v1_1/${env.CL_CLOUD}/raw/destroy`, {
+      method: 'POST', body: new URLSearchParams(await signed(env, public_id)),
+    });
+    const result = await removed.json();
+    if (!removed.ok || (result.result !== 'ok' && result.result !== 'not found')) throw new Error('Cloudinary font delete ব্যর্থ');
+    const deleted = await db(env, `fonts/${owner === 'public' ? 'public' : `users/${uid}`}/${id}`, { method: 'DELETE' });
+    if (!deleted.ok) throw new Error('Font library থেকে font delete করা যায়নি');
+    return json({ ok: true });
+  }
+  return json({ error: 'not found' }, 404);
+}
+
+const TEMPLATE_CATEGORIES = new Set(['music', 'long-music', 'short', 'status']);
+const TEMPLATE_STYLES = new Set(['capcut', 'hormozi', 'beast', 'boxpop', 'oneword', 'cinema', 'elegant', 'clean', 'lower', 'gold', 'chrome', 'fire', 'sunset', 'ocean', 'candy', 'holo', 'glass', 'neon', 'cyber', 'comic', 'paper', 'brush', 'script']);
+const TEMPLATE_FONTS = new Set(['auto', 'CsmHind', 'CsmBaloo', 'CsmSerif', 'CsmAnek', 'CsmAtma', 'CsmGalada', 'CsmTiro']);
+const TEMPLATE_RATIOS = new Set(['original', '9:16', '1:1', '4:5', '16:9']);
+const TEMPLATE_ANIMS = new Set(['auto', 'pop', 'bounce', 'slide', 'fade', 'karaoke', 'typewriter', 'none']);
+const TEMPLATE_TRANSITIONS = new Set(['none', 'black', 'white', 'zoom']);
+const templateId = (id) => /^[a-f0-9]{32}$/.test(id || '');
+const templateColor = (value) => typeof value === 'string' && /^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(value);
+function boundedNumber(value, min, max, fallback) {
+  const number = Number(value);
+  return Number.isFinite(number) ? Math.min(max, Math.max(min, number)) : fallback;
+}
+function cleanTemplateText(value, max) {
+  return String(value || '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, max);
+}
+function templateRecord(body) {
+  const value = body.template;
+  if (!value || !TEMPLATE_CATEGORIES.has(value.category)) return null;
+  const style = value.style || {}, edit = value.edit || {};
+  if (!TEMPLATE_STYLES.has(style.template) || !TEMPLATE_FONTS.has(style.font) && !/^CsmUploaded[a-f0-9]{32}$/.test(style.font || '') || !TEMPLATE_ANIMS.has(style.anim))
+    return null;
+  const color = (key) => style[key] === '' || style[key] == null ? '' : templateColor(style[key]) ? style[key] : null;
+  const colors = Object.fromEntries(['color', 'highlight', 'strokeColor', 'shadowColor'].map((key) => [key, color(key)]));
+  if (Object.values(colors).some((item) => item === null)) return null;
+  const result = {
+    name: cleanTemplateText(value.name, 32),
+    description: cleanTemplateText(value.description, 100),
+    category: value.category,
+    style: {
+      template: style.template, font: style.font, anim: style.anim,
+      color: colors.color, highlight: colors.highlight,
+      size: boundedNumber(style.size, 4, 16, 8), x: boundedNumber(style.x, 0.05, 0.95, 0.5),
+      y: boundedNumber(style.y, 0.05, 0.95, 0.76), per: Math.round(boundedNumber(style.per, 1, 8, 3)),
+      letter: boundedNumber(style.letter, 0, 0.8, 0), word: boundedNumber(style.word, 0, 1.2, 0.3),
+      lineGap: boundedNumber(style.lineGap, 0.9, 2.5, 1.45),
+      stroke: style.stroke == null ? null : boundedNumber(style.stroke, 0, 0.4, 0),
+      strokeColor: colors.strokeColor, shadow: style.shadow == null ? null : boundedNumber(style.shadow, 0, 0.8, 0),
+      shadowColor: colors.shadowColor,
+    },
+    edit: {
+      ratio: TEMPLATE_RATIOS.has(edit.ratio) ? edit.ratio : 'original',
+      intro: TEMPLATE_TRANSITIONS.has(edit.intro) ? edit.intro : 'none',
+      outro: TEMPLATE_TRANSITIONS.has(edit.outro) && edit.outro !== 'zoom' ? edit.outro : 'none',
+    },
+  };
+  if (!result.name) return null;
+  return result;
+}
+async function readObject(env, path) {
+  const response = await db(env, path);
+  if (!response.ok) throw new Error('Template library পড়া যায়নি');
+  return (await response.json()) || {};
+}
+async function readValue(env, path) {
+  const response = await db(env, path);
+  if (!response.ok) throw new Error('Template library পড়া যায়নি');
+  return response.json();
+}
+async function templateRateLimit(binding, uid, message) {
+  if (!binding?.limit) throw new Error('Community template rate limit configured নেই');
+  if (!(await binding.limit({ key: uid })).success) return json({ error: message }, 429);
+  return null;
+}
+async function templatesApi(env, uid, req) {
+  if (req.method === 'GET') {
+    const [mine, community] = await Promise.all([
+      readObject(env, `templates/users/${uid}`), readObject(env, 'templates/public'),
+    ]);
+    return json({
+      mine: Object.entries(mine).map(([id, value]) => ({ id, ...value })),
+      community: Object.entries(community).map(([id, value]) => {
+        const template = { ...value };
+        delete template.owner;
+        return { id, ...template };
+      })
+        .filter((item) => !item.hidden)
+        .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)).slice(0, 100),
+    });
+  }
+  if (req.method !== 'POST') return json({ error: 'method not allowed' }, 405);
+  const rawBody = await req.text();
+  if (rawBody.length > 20000) return json({ error: 'Template request খুব বড়' }, 413);
+  const body = JSON.parse(rawBody);
+  const id = String(body.id || '');
+  if (body.op === 'report') {
+    if (!templateId(id)) return json({ error: 'Template ID ভুল' }, 400);
+    const limited = await templateRateLimit(env.TEMPLATE_REPORT_LIMIT, uid, 'অনেকগুলো report হয়েছে; পরে চেষ্টা করুন');
+    if (limited) return limited;
+    const [community, reports] = await Promise.all([
+      readValue(env, `templates/public/${id}`), readObject(env, `templates/reports/${id}`),
+    ]);
+    if (!community || community.owner === uid) return json({ error: 'Report করার মতো public template নেই' }, 404);
+    if (reports[uid]) return json({ error: 'এই template আগেই report করেছেন' }, 409);
+    const saved = await db(env, `templates/reports/${id}/${uid}`, { method: 'PUT', body: JSON.stringify(Date.now()) });
+    if (!saved.ok) throw new Error('Report save করা যায়নি');
+    const updatedReports = await readObject(env, `templates/reports/${id}`);
+    const count = Object.keys(updatedReports).length;
+    if (count >= 5) {
+      const results = await Promise.all([
+        db(env, `templates/public/${id}`, { method: 'DELETE' }),
+        db(env, `templates/users/${community.owner}/${id}`, { method: 'PATCH', body: JSON.stringify({ hidden: true, reports: count }) }),
+      ]);
+      if (results.some((response) => !response.ok)) throw new Error('Reported template hide করা যায়নি');
+    }
+    return json({ ok: true, hidden: count >= 5 });
+  }
+  if (!['save', 'delete'].includes(body.op) || !templateId(id)) return json({ error: 'Template request ভুল' }, 400);
+  const userPath = `templates/users/${uid}`;
+  const mine = await readObject(env, userPath);
+  const community = await readObject(env, 'templates/public');
+  const existing = mine[id];
+  if (community[id] && community[id].owner !== uid) return json({ error: 'এই template ID অন্য user-এর' }, 409);
+  if (body.op === 'delete') {
+    if (!existing) return json({ error: 'Template পাওয়া যায়নি' }, 404);
+    const [publicResponse, personalResponse] = await Promise.all([
+      db(env, `templates/public/${id}`, { method: 'DELETE' }),
+      db(env, `${userPath}/${id}`, { method: 'DELETE' }),
+    ]);
+    if (!publicResponse.ok || !personalResponse.ok) throw new Error('Template delete করা যায়নি');
+    return json({ ok: true });
+  }
+  if (!existing && Object.keys(mine).length >= 24) return json({ error: 'নিজের template-এর সর্বোচ্চ limit ২৪টি' }, 429);
+  const record = templateRecord(body);
+  if (!record) return json({ error: 'Template settings ভুল' }, 400);
+  const publish = body.publish === true;
+  const font = record.style.font.match(/^CsmUploaded([a-f0-9]{32})$/);
+  if (font) {
+    const fontId = font[1];
+    const [shared, personal] = await Promise.all([
+      readValue(env, `fonts/public/${fontId}`), readValue(env, `fonts/users/${uid}/${fontId}`),
+    ]);
+    if (!shared && !personal) return json({ error: 'এই template-এর custom font আর পাওয়া যাচ্ছে না' }, 400);
+    if (publish && !shared) return json({ error: 'Public template-এ নিজের private font ব্যবহার করা যাবে না' }, 400);
+  }
+  let limited;
+  if (publish) {
+    limited = await templateRateLimit(env.TEMPLATE_PUBLISH_LIMIT, uid, 'প্রতি ঘণ্টায় ৩টির বেশি template publish করা যাবে না');
+    if (limited) return limited;
+  }
+  if (publish && !community[id] && Object.keys(community).length >= 500) return json({ error: 'Community template gallery এখন পূর্ণ' }, 429);
+  const now = Date.now();
+  const saved = {
+    ...record, owner: uid, createdAt: existing?.createdAt || now, updatedAt: now,
+    published: publish, hidden: false,
+  };
+  if (publish && existing?.hidden) {
+    const cleared = await db(env, `templates/reports/${id}`, { method: 'DELETE' });
+    if (!cleared.ok) throw new Error('পুরোনো report reset করা যায়নি');
+  }
+  const response = await db(env, `${userPath}/${id}`, { method: 'PUT', body: JSON.stringify(saved) });
+  if (!response.ok) throw new Error('Template cloud-এ save করা যায়নি');
+  const publicResponse = publish
+    ? await db(env, `templates/public/${id}`, { method: 'PUT', body: JSON.stringify(saved) })
+    : await db(env, `templates/public/${id}`, { method: 'DELETE' });
+  if (!publicResponse.ok) throw new Error('Community template update করা যায়নি');
+  return json({ ok: true, template: { id, ...saved } });
+}
+
 // Gemini: আলাদা speech model দিয়ে শব্দ ও সময়, তারপর অডিও শুনে বানান ঠিক করা
 // একাধিক API key (নতুন লাইনে আলাদা) রাখা যায়; একটা key fail (rate limit/quota) করলে পরেরটা try হয়
 async function gemini(env, model, input, generation_config, server) {
@@ -144,7 +388,7 @@ async function gemini(env, model, input, generation_config, server) {
   throw lastErr;
 }
 const CODES = { bn: ['bn-BD'], en: ['en-US'], hinglish: ['hi-IN'] };
-const EDITOR = 'You are a careful caption editor. Listen to the audio and correct the draft words. Use the meaning of the whole sentence so every line reads as natural, correctly spelled text in the spoken language (standard Bangla Academy spelling for Bangla). Fix misheard words. Never translate or invent speech that is not in the audio. Keep exactly the same number of items in the same order, one word per item. Reply with only a JSON array of strings.';
+const EDITOR = 'You are a careful caption proofreader. Listen to the audio and correct spelling, obvious recognition mistakes, punctuation and capitalization. Use natural standard Bangla Academy spelling for Bangla. Preserve the spoken language, names, numbers and meaning; never translate, paraphrase or invent speech. Keep exactly the same number of items in the same order, one word per item, adding punctuation to the appropriate word. Reply with only a JSON array of strings.';
 async function hear(env, audio, lang, log, server) {
   const clip = { type: 'audio', data: audio, mime_type: 'audio/m4a' };
   log.push(`Gemini Server ${server}: transcription শুরু`);
@@ -171,11 +415,22 @@ export default {
       if (u.pathname === '/api/admin' && req.method === 'POST') {
         if (!admin) return json({ error: 'অনুমতি নেই' }, 403);
         const b = await req.json();
-        if (/^[\w-]+$/.test(b.uid || '')) await change(env, b.uid, (x) => ({ ...x, credits: Math.max(0, (x?.credits || 0) + (Math.trunc(b.add) || 0)), disabled: b.disabled ?? x?.disabled ?? false }));
-        return json({ users: await (await db(env, 'users')).json() });
+        if (b.op === 'mark-read' && /^[\w-]+$/.test(b.uid || '')) {
+          await change(env, b.uid, (x) => ({ ...x, newUser: false }));
+        } else if (b.op !== 'notifications' && /^[\w-]+$/.test(b.uid || '')) {
+          await change(env, b.uid, (x) => ({ ...x, credits: Math.max(0, (x?.credits || 0) + (Math.trunc(b.add) || 0)), disabled: b.disabled ?? x?.disabled ?? false }));
+        }
+        const users = (await (await db(env, 'users')).json()) || {};
+        const notifications = Object.entries(users).filter(([, u]) => u.newUser).map(([id, u]) => ({ id, email: u.email, at: u.createdAt || 0 }));
+        return json({ users, notifications });
       }
-      const me = await change(env, uid, (x) => x || { email: user.email, credits: FREE, disabled: false });
+      const me = await change(env, uid, (x) => {
+        return x || { email: user.email, credits: FREE, disabled: false, newUser: user.email !== ADMIN, createdAt: Date.now() };
+      });
       if (me.disabled && !admin) return json({ error: 'আপনার account বন্ধ আছে' }, 403);
+      if (u.pathname === '/api/account' && req.method === 'GET') return json({ email: me.email, credits: me.credits, disabled: !!me.disabled, admin });
+      if (u.pathname === '/api/fonts') return await fontsApi(env, uid, admin, req);
+      if (u.pathname === '/api/templates') return await templatesApi(env, uid, req);
       if (u.pathname === '/api/backup' && req.method === 'POST') return await backup(env, uid, await req.json());
       if (u.pathname === '/api/unlock' && req.method === 'POST') {
         // বারবার আন্দাজ ঠেকাতে: প্রতি account মিনিটে ৫ বার
@@ -229,7 +484,13 @@ export default {
         }
       }
       log.push(`Worker AI transcription শুরু${server ? ` · Server ${server}` : ''}`);
-      const limit = (p, sec) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error(`Worker AI ${sec}s-এ উত্তর দেয়নি`)), sec * 1000))]);
+      const limit = (promise, seconds) => new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error(`Worker AI ${seconds}s-এ উত্তর দেয়নি`)), seconds * 1000);
+        Promise.resolve(promise).then(
+          (value) => { clearTimeout(timer); resolve(value); },
+          (error) => { clearTimeout(timer); reject(error); },
+        );
+      });
 
       const r = await limit(env.AI.run('@cf/openai/whisper-large-v3-turbo', body), 40);
 
@@ -247,7 +508,7 @@ export default {
           t.forEach((w, i) => words.push({ w, s: +(s.start + i * step).toFixed(2), e: +(s.start + (i + 1) * step).toFixed(2) }));
         }
       }
-      if (lang !== 'hinglish' && words.length) await limit(polish(env, words), 15).catch((e) => log.push(e.message));
+      if (words.length) await limit(polish(env, words, lang, log), 15).catch((e) => log.push(`Caption polish timeout: ${e.message}`));
       if (lang === 'hinglish') for (const x of words) x.w = roman(x.w);
       log.push(`Worker AI সম্পন্ন · ${words.length}টি শব্দ`);
       return json({ words, engine: 'Worker AI', server, log });
