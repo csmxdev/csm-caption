@@ -110,3 +110,9 @@ select option{background:#16161f}
 .credit{color:var(--dim);font-size:12px;text-align:center}
 .contacts a{display:flex;justify-content:space-between;gap:10px;color:var(--text);text-decoration:none;font-size:13px;padding:10px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
 .contacts a span{color:var(--dim);flex:none}
+
+/* প্রথমবারের গাইড */
+#guide{position:fixed;inset:0;z-index:15}
+#guide i{position:fixed;border:2px solid #fff;border-radius:16px;box-shadow:0 0 0 9999px #000b,0 0 18px var(--b)}
+#guide div{position:fixed;left:16px;right:16px;max-width:380px;margin:auto;display:flex;flex-wrap:wrap;align-items:center;gap:10px;background:#1c1c2bf2;border:1px solid var(--line);border-radius:18px;padding:14px}
+#guide p{width:100%;font-size:14px;line-height:1.6}#guide small{color:var(--dim);margin-right:auto}

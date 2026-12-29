@@ -24,6 +24,42 @@ async function signedIn(req, project) {
   }
 }
 
+// দেবনাগরী -> Hinglish (উচ্চারণ হিন্দি, অক্ষর ইংরেজি)
+const table = (s) => Object.fromEntries(s.split(' ').map((p) => p.split(':')));
+const VOW = table('अ:a आ:aa इ:i ई:ee उ:u ऊ:oo ऋ:ri ए:e ऐ:ai ओ:o औ:au ऑ:o ऍ:e');
+const SIGN = table('ा:a ि:i ी:i ु:u ू:u ृ:ri े:e ै:ai ो:o ौ:au ॉ:o ॅ:e');
+const CONS = table('क:k ख:kh ग:g घ:gh ङ:n च:ch छ:chh ज:j झ:jh ञ:n ट:t ठ:th ड:d ढ:dh ण:n त:t थ:th द:d ध:dh न:n प:p फ:ph ब:b भ:bh म:m य:y र:r ल:l व:v श:sh ष:sh स:s ह:h ळ:l');
+const NUKTA = table('क:q ख:kh ग:gh ज:z ड:r ढ:rh फ:f');
+const FIX = table('हमनवा:humnava साँसें:saansein साँसे:saanse में:mein मैं:main हूँ:hoon हूं:hoon नहीं:nahi यह:yeh वह:woh ये:ye वो:wo');
+
+function roman(word) {
+  return word.normalize('NFD').replace(/[\u0900-\u097f]+/g, (dev) => {
+    if (FIX[dev.normalize('NFC')]) return FIX[dev.normalize('NFC')];
+    const units = []; // [ব্যঞ্জন, স্বর, উহ্য 'a' কিনা]
+    const c = [...dev];
+    for (let i = 0; i < c.length; i++) {
+      const ch = c[i];
+      if (CONS[ch]) {
+        let k = CONS[ch];
+        if (c[i + 1] === '\u093c') { k = NUKTA[ch] || k; i++; }
+        units.push([k, 'a', true]);
+      } else if (VOW[ch]) units.push(['', VOW[ch], false]);
+      else if (SIGN[ch] && units.length) Object.assign(units[units.length - 1], { 1: SIGN[ch], 2: false });
+      else if (ch === '\u094d' && units.length) Object.assign(units[units.length - 1], { 1: '', 2: false });
+      else if ((ch === 'ं' || ch === 'ँ') && units.length) units[units.length - 1][1] += /^[pbm]/.test(CONS[c[i + 1]] || '') ? 'm' : 'n';
+      else if (ch === 'ः') units.push(['h', '', false]);
+    }
+    // হিন্দিতে শেষের আর মাঝের কিছু 'a' উচ্চারণ হয় না (हमनवा -> humnava)
+    const last = units.length - 1;
+    if (last > 0 && units[last][2]) units[last][1] = '';
+    for (let i = last - 1; i > 0; i--) {
+      const [prev, u, next] = [units[i - 1], units[i], units[i + 1]];
+      if (u[2] && u[1] === 'a' && prev[1] && !/[mn]$/.test(prev[1]) && next[0] && next[1]) u[1] = '';
+    }
+    return units.map((u) => u[0] + u[1]).join('');
+  }).replace(/।/g, '.').normalize('NFC');
+}
+
 export default {
   async fetch(req, env) {
     if (req.method === 'OPTIONS') return new Response(null, { headers: CORS });
@@ -40,8 +76,11 @@ export default {
       const bytes = new Uint8Array(buf);
       let bin = '';
       for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-      const body = { audio: btoa(bin), vad_filter: true };
+      // vad_filter গানের কথা বাদ দিয়ে দেয়, তাই বন্ধ
+      const body = { audio: btoa(bin), vad_filter: false, condition_on_previous_text: false };
       if (lang === 'bn' || lang === 'en') body.language = lang;
+
+      if (lang === 'hinglish') body.language = 'hi';
 
       const r = await env.AI.run('@cf/openai/whisper-large-v3-turbo', body);
 
@@ -59,6 +98,7 @@ export default {
           t.forEach((w, i) => words.push({ w, s: +(s.start + i * step).toFixed(2), e: +(s.start + (i + 1) * step).toFixed(2) }));
         }
       }
+      if (lang === 'hinglish') for (const x of words) x.w = roman(x.w);
       return json({ words });
     } catch (e) {
       return json({ error: e.message || 'AI ব্যর্থ হয়েছে' }, 500);

@@ -6,6 +6,7 @@ const fontStr = (family, px) => `700 ${px}px ${family}, 'Noto Sans Bengali', san
 
 // name, font, color, hi(ghlight), এবং look; mode: line | word | reveal
 const TEMPLATES = {
+  capcut: { name: 'CapCut স্টাইল', group: 'Special', font: 'CsmGalada', color: '#ffffff', hi: '#ffffff', soft: true, scale: 1.1, anim: 'fade', spaced: 0.5 },
   hormozi: { name: 'Hormozi', group: 'Viral', font: 'CsmAnek', color: '#ffffff', hi: '#ffe100', stroke: ['#000', 0.2], drop: ['#000', 0.09], anim: 'pop' },
   beast: { name: 'Beast', group: 'Viral', font: 'CsmBaloo', color: '#ffffff', hi: '#39ff5a', stroke: ['#000', 0.26], drop: ['#000', 0.12], anim: 'bounce', tilt: -0.04 },
   boxpop: { name: 'Box Pop', group: 'Viral', font: 'CsmHind', color: '#ffffff', hi: '#ffffff', wordBox: ['#7c3aed', '#ec4899'], stroke: ['#000', 0.1], anim: 'pop' },
@@ -44,6 +45,10 @@ function look(style) {
     color: style.color || t.color,
     hi: style.highlight || t.hi,
     anim: style.anim && style.anim !== 'auto' ? style.anim : t.anim,
+    stroke: style.stroke == null ? t.stroke : style.stroke > 0 ? [style.strokeColor || '#000000', style.stroke] : null,
+    shadow: style.shadow, shadowColor: style.shadowColor || '#000000',
+    soft: style.shadow == null && t.soft,
+    letter: style.letter || 0, word: style.word ?? 0.3, lineGap: style.lineGap || 1.45,
   };
 }
 const captionPx = (style, L, w, h) => (Math.min(w, h) * style.size * (L.scale || 1)) / 100;
@@ -56,18 +61,30 @@ function paint(ctx, fill, px) {
 }
 const solid = (c) => (Array.isArray(c) ? c[1] : c);
 
-/** শব্দগুলোকে সারিতে ভাগ করে (ctx.font আগে সেট থাকতে হবে) */
-function layout(ctx, words, px, max) {
-  const gap = px * 0.3;
-  const rows = [{ items: [], width: 0 }];
-  for (const word of words) {
-    const width = ctx.measureText(word.w).width;
-    let row = rows[rows.length - 1];
-    if (row.items.length && row.width + gap + width > max) rows.push((row = { items: [], width: 0 }));
-    row.width += (row.items.length ? gap : 0) + width;
-    row.items.push({ word, width });
+// ইংরেজি শব্দের প্রথম অক্ষর বড় হাতের (প্রিভিউ ও export দুটোতেই)
+const capFirst = (s) => s.replace(/^([^\p{L}\p{N}]*)([a-z])/u, (_, a, b) => a + b.toUpperCase());
+
+/** শব্দগুলোকে সারিতে ভাগ করে (ctx.font আগে সেট থাকতে হবে); "|" দিলে নতুন সারি */
+function layout(ctx, words, px, max, L) {
+  const parts = [[]];
+  for (const word of words) word.w === '|' ? parts.push([]) : parts[parts.length - 1].push(word);
+  const rows = [];
+  for (const part of parts.filter((p) => p.length)) {
+    // বাড়তি ফাঁক শুধু ইংরেজি সারিতে
+    const spaced = L.spaced && !part.some((w) => /[\u0980-\u09ff]/.test(w.w));
+    const ls = px * (L.letter + (spaced ? L.spaced : 0)), gap = px * L.word + ls * 2;
+    ctx.letterSpacing = `${ls}px`;
+    let row = null;
+    for (const word of part) {
+      const width = ctx.measureText(capFirst(word.w)).width;
+      if (!row || row.width + gap + width > max) rows.push((row = { items: [], width: 0, gap, ls }));
+      row.width += (row.items.length ? gap : 0) + width;
+      row.items.push({ word, width });
+    }
   }
-  return { rows, gap };
+  ctx.letterSpacing = '0px';
+  if (!rows.length) rows.push({ items: [], width: 0, gap: 0, ls: 0 });
+  return { rows };
 }
 
 function roundRect(ctx, x, y, w, h, r) {
@@ -123,6 +140,10 @@ function drawWord(ctx, L, text, width, px, active) {
   }
   if (L.drop) { ctx.fillStyle = L.drop[0]; ctx.globalAlpha *= 0.65; text_(px * L.drop[1], px * L.drop[1]); ctx.globalAlpha /= 0.65; }
   const marked = active && L.brush;
+  if (L.shadow > 0) {
+    ctx.save(); ctx.shadowColor = L.shadowColor; ctx.shadowBlur = px * L.shadow; ctx.shadowOffsetX = ctx.shadowOffsetY = px * L.shadow * 0.2;
+    ctx.fillStyle = L.shadowColor; text_(); ctx.restore();
+  }
   if (L.stroke && !marked) { ctx.strokeStyle = L.stroke[0]; ctx.lineWidth = px * L.stroke[1]; ctx.strokeText(text, 0, 0); }
   if (L.glitch) {
     ctx.fillStyle = '#00f0ff'; text_(-px * 0.055, 0);
@@ -163,8 +184,8 @@ function drawCaption(ctx, style, line, t, cx, cy, w, h) {
   ctx.font = fontStr(L.font, px);
   ctx.textBaseline = 'middle'; ctx.textAlign = 'left'; ctx.lineJoin = 'round'; ctx.miterLimit = 2;
   const full = mode === 'word' ? [word] : line;
-  const { rows, gap } = layout(ctx, full, px, w * 0.86);
-  const lh = px * 1.45, boxW = Math.max(...rows.map((r) => r.width)) + px * 0.9, boxH = lh * rows.length + px * 0.35;
+  const { rows } = layout(ctx, full, px, w * 0.86, L);
+  const lh = px * L.lineGap, boxW = Math.max(...rows.map((r) => r.width)) + px * 0.9, boxH = lh * rows.length + px * 0.35;
 
   ctx.translate(cx, cy);
   if (L.tilt) ctx.rotate(L.tilt);
@@ -175,9 +196,10 @@ function drawCaption(ctx, style, line, t, cx, cy, w, h) {
   let y = -(lh * (rows.length - 1)) / 2;
   for (const row of rows) {
     let x = -row.width / 2;
+    ctx.letterSpacing = `${row.ls}px`;
     for (const item of row.items) {
       const i = line.indexOf(item.word), isAt = i === at;
-      let text = item.word.w, show = true;
+      let text = capFirst(item.word.w), show = true;
       if (L.anim === 'typewriter') {
         if (i > at) show = false;
         else if (isAt) { const g = graphemes(text); text = g.slice(0, Math.max(1, Math.ceil(g.length * clamp01(progress * 1.6)))).join(''); }
@@ -198,7 +220,7 @@ function drawCaption(ctx, style, line, t, cx, cy, w, h) {
         } else drawWord(ctx, L, text, item.width, px, isAt);
         ctx.restore();
       }
-      x += item.width + gap;
+      x += item.width + row.gap;
     }
     y += lh;
   }
@@ -210,8 +232,8 @@ function drawCaption(ctx, style, line, t, cx, cy, w, h) {
 function bandHeight(ctx, style, lines, w, h) {
   const L = look(style), px = captionPx(style, L, w, h);
   ctx.font = fontStr(L.font, px);
-  const rows = Math.max(1, ...lines.map((l) => (L.mode === 'word' ? 1 : layout(ctx, l, px, w * 0.86).rows.length)));
-  return Math.ceil((px * 1.45 * rows + px * 3.2) / 2) * 2;
+  const rows = Math.max(1, ...lines.map((l) => (L.mode === 'word' ? 1 : layout(ctx, l, px, w * 0.86, L).rows.length)));
+  return Math.ceil((px * L.lineGap * rows + px * 3.2) / 2) * 2;
 }
 
 /** কোন কোন মুহূর্তে নতুন ছবি লাগবে: animation চলার সময় ঘন, বাকি সময় একটাই। fps আসল ভিডিওর সময়ে */

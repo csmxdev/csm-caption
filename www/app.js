@@ -20,7 +20,7 @@ const ICONS = {
 };
 const icon = (n) => `<svg class="i" viewBox="0 0 24 24"><path d="${ICONS[n]}"/></svg>`;
 
-const DEFAULT_STYLE = { template: 'hormozi', font: 'auto', color: '', highlight: '', anim: 'auto', size: 8, x: 0.5, y: 0.76, per: 3 };
+const DEFAULT_STYLE = { template: 'hormozi', font: 'auto', color: '', highlight: '', anim: 'auto', size: 8, x: 0.5, y: 0.76, per: 3, letter: 0, word: 0.3, lineGap: 1.45, stroke: null, strokeColor: '', shadow: null, shadowColor: '' };
 const newEdit = (end) => ({ start: 0, end, speed: 1, volume: 1, ratio: 'original', filter: 'none', enhance: null, enhanceAmount: 80, adjust: {}, intro: 'none', outro: 'none' });
 let P = null; // চলমান project
 let style = { ...DEFAULT_STYLE };
@@ -341,22 +341,49 @@ function frame() {
   if (tr.color) { vctx.globalAlpha = tr.alpha; vctx.fillStyle = tr.color; vctx.fillRect(0, 0, w, h); vctx.globalAlpha = 1; }
 }
 
-/* আঙুল দিয়ে টেনে caption/text/sticker সরানো; খালি জায়গায় tap করলে play/pause */
+/* টেনে সরানো, দুই আঙুলে zoom করে সাইজ, চেপে ধরলে সেটিং; খালি জায়গায় tap করলে play/pause */
+const touches = new Map();
+let grab = null; // { obj, target, dx, dy, dist, size, timer, at }
+const spread = () => { const [a, b] = [...touches.values()]; return Math.hypot(a.x - b.x, a.y - b.y); };
 view.onpointerdown = (down) => {
   down.preventDefault();
   const r = $('stage').getBoundingClientRect();
+  touches.set(down.pointerId, { x: down.clientX, y: down.clientY });
+  view.setPointerCapture(down.pointerId);
+  if (grab) {
+    if (touches.size === 2) { clearTimeout(grab.timer); grab.dist = spread(); grab.size = grab.obj.size; }
+    return;
+  }
   const x = ((down.clientX - r.left) / r.width) * view.width, y = ((down.clientY - r.top) / r.height) * view.height;
   const hit = [...boxes].reverse().find((b) => x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h);
-  if (!hit) return toggle();
+  if (!hit) { touches.delete(down.pointerId); return toggle(); }
   const obj = hit.target === 'cap' ? style : P.layers[hit.target];
   if (hit.target !== 'cap') P.pick = hit.target;
-  const dx = obj.x - x / view.width, dy = obj.y - y / view.height;
-  view.setPointerCapture(down.pointerId);
-  view.onpointermove = (m) => {
-    obj.x = clamp((m.clientX - r.left) / r.width + dx, 0.05, 0.95);
-    obj.y = clamp((m.clientY - r.top) / r.height + dy, 0.05, 0.95);
-  };
-  view.onpointerup = view.onpointercancel = () => { view.onpointermove = null; applyLook(); };
+  grab = { obj, target: hit.target, r, dx: obj.x - x / view.width, dy: obj.y - y / view.height, at: { x: down.clientX, y: down.clientY } };
+  grab.timer = setTimeout(() => {
+    navigator.vibrate?.(30); vid.pause();
+    openPanel(hit.target === 'cap' ? 'style' : obj.type === 'text' ? 'title' : 'sticker');
+  }, 550);
+};
+view.onpointermove = (m) => {
+  if (!grab || !touches.has(m.pointerId)) return;
+  touches.set(m.pointerId, { x: m.clientX, y: m.clientY });
+  const { obj, r } = grab;
+  if (touches.size >= 2) {
+    const max = grab.target === 'cap' ? 16 : obj.type === 'image' ? 90 : 30;
+    if (grab.dist) obj.size = clamp((grab.size * spread()) / grab.dist, 4, max);
+    return;
+  }
+  if (grab.dist || Math.hypot(m.clientX - grab.at.x, m.clientY - grab.at.y) < 6) return; // zoom-এর পর বা সামান্য কাঁপলে সরবে না
+  clearTimeout(grab.timer);
+  obj.x = clamp((m.clientX - r.left) / r.width + grab.dx, 0.05, 0.95);
+  obj.y = clamp((m.clientY - r.top) / r.height + grab.dy, 0.05, 0.95);
+};
+view.onpointerup = view.onpointercancel = (e) => {
+  touches.delete(e.pointerId);
+  if (!grab || touches.size) return;
+  clearTimeout(grab.timer); grab = null; applyLook();
+  if (panel === 'style' || panel === 'title' || panel === 'sticker') openPanel(panel);
 };
 
 function regroup() {
@@ -409,7 +436,7 @@ function templateCard(key) {
   };
   draw();
   document.fonts.load(fontStr(t.font, 40), 'দারুণ ভিডিও').then(draw);
-  return el('button', { className: 'tpl' + (style.template === key ? ' on' : ''), onclick: () => { Object.assign(style, { template: key, font: 'auto', color: '', highlight: '', anim: 'auto' }); applyLook(); redo(); } },
+  return el('button', { className: 'tpl' + (style.template === key ? ' on' : ''), onclick: () => { Object.assign(style, { template: key, font: 'auto', color: '', highlight: '', anim: 'auto', stroke: null, strokeColor: '', shadow: null, shadowColor: '' }); applyLook(); redo(); } },
     c, el('small', { textContent: t.name }));
 }
 const colorRow = (label, value, set) => el('div', { className: 'row' }, el('span', { textContent: label }), el('div', { className: 'swatches' },
@@ -463,6 +490,14 @@ const PANELS = {
     ...[...new Set(Object.values(TEMPLATES).map((t) => t.group))].flatMap((g) => [dim(g),
       el('div', { className: 'chips' }, ...Object.keys(TEMPLATES).filter((k) => TEMPLATES[k].group === g).map(templateCard))]),
     slider('সাইজ', style.size, 4, 16, 0.5, (v) => (style.size = v)),
+    slider('অক্ষরের gap', style.letter, 0, 0.8, 0.02, (v) => (style.letter = v)),
+    slider('শব্দের gap', style.word, 0, 1.2, 0.05, (v) => (style.word = v)),
+    slider('লাইনের gap', style.lineGap, 0.9, 2.5, 0.05, (v) => (style.lineGap = v)),
+    slider('Border', style.stroke ?? TEMPLATES[style.template]?.stroke?.[1] ?? 0, 0, 0.4, 0.01, (v) => (style.stroke = v)),
+    colorRow('Border রং', style.strokeColor, (c) => { style.strokeColor = c; style.stroke ??= 0.12; }),
+    slider('Shadow', style.shadow ?? 0, 0, 0.8, 0.02, (v) => (style.shadow = v)),
+    colorRow('Shadow রং', style.shadowColor, (c) => { style.shadowColor = c; style.shadow ??= 0.25; }),
+    dim('দুই সারি করতে Text-এ মাঝে | দিন। দুই আঙুলে zoom করে সাইজ বদলান, চেপে ধরলে এই সেটিং খুলবে।'),
     colorRow('রং', style.color, (c) => (style.color = c)), colorRow('Highlight', style.highlight, (c) => (style.highlight = c)),
     dim('Caption আঙুল দিয়ে টেনে যেখানে খুশি রাখুন। A = template-এর নিজের রং।'),
   ],
