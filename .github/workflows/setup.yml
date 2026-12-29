@@ -10,6 +10,8 @@ jobs:
       KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
       KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
       WATERMARK_PIN: ${{ secrets.WATERMARK_PIN }}
+      DB_URL: ${{ secrets.FIREBASE_DB_URL }}
+      DB_SECRET: ${{ secrets.FIREBASE_DB_SECRET }}
     steps:
       - uses: actions/checkout@v4
       - name: Secret ঠিক আছে কিনা দেখা
@@ -44,8 +46,9 @@ jobs:
         working-directory: worker
         run: |
           set -o pipefail
-          npx --yes wrangler@4 deploy --var "FIREBASE_PROJECT_ID:$FIREBASE_PROJECT_ID" 2>&1 | tee deploy.log
+          npx --yes wrangler@4 deploy --var "FIREBASE_PROJECT_ID:$FIREBASE_PROJECT_ID" --var "DB_URL:$DB_URL" 2>&1 | tee deploy.log
           printf %s "$WATERMARK_PIN" | npx --yes wrangler@4 secret put WM_PIN
+          printf %s "$DB_SECRET" | npx --yes wrangler@4 secret put DB_SECRET
           URL=$(grep -oE 'https://[a-zA-Z0-9.-]+\.workers\.dev' deploy.log | head -1)
           if [ -z "$URL" ]; then echo "::error::workers.dev URL পাওয়া যায়নি"; exit 1; fi
           echo "window.API_URL='$URL';window.FIREBASE_KEY='$FIREBASE_KEY';window.GOOGLE_CLIENT_ID='$GOOGLE_CLIENT_ID';" > ../www/config.js
