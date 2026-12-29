@@ -141,7 +141,7 @@ async function startProject(it) {
   $('pickMsg').textContent = 'খোলা হচ্ছে…';
   try {
     const { path } = await Media.open({ uri: it.uri, slot: 'video' });
-    P = { job: newId(), path, src: Cap.convertFileSrc(path), thumb: it.thumb, duration: it.duration, lines: [], edit: newEdit(it.duration), hasAudio: true, fontId: null, sel: -1, layers: [], wm: Math.floor(Math.random() * 4), pick: -1, music: null, voices: [] };
+    P = { uri: it.uri, name: it.name, job: newId(), path, src: Cap.convertFileSrc(path), thumb: it.thumb, duration: it.duration, lines: [], edit: newEdit(it.duration), hasAudio: true, fontId: null, sel: -1, layers: [], wm: Math.floor(Math.random() * 4), pick: -1, music: null, voices: [] };
     if (style.font === 'CsmCustom') style.font = 'auto';
     vid.src = P.src;
     $('film').replaceChildren(); $('music').removeAttribute('src');
@@ -164,7 +164,7 @@ function fit() {
 }
 window.onresize = () => screen === 'editor' && fit();
 vid.onloadedmetadata = async () => {
-  P.duration = vid.duration; P.edit.end = vid.duration;
+  P.duration = vid.duration; if (!P.restored) P.edit.end = vid.duration;
   fit(); drawTimeline();
   const job = P.job, count = clamp(Math.ceil(P.duration), 6, 30);
   try {
@@ -638,7 +638,7 @@ $('fontInput').onchange = async () => {
     await face.load();
     for (const f of document.fonts) if (f.family === 'CsmCustom') document.fonts.delete(f);
     document.fonts.add(face);
-    Object.assign(P, { fontId: newId(), fontName: file.name.replace(/\.\w+$/, '') });
+    Object.assign(P, { fontId: newId(), fontBlob: file, fontName: file.name.replace(/\.\w+$/, '') });
     style.font = 'CsmCustom'; applyLook(); openPanel('font');
   } catch { toast('Font ফাইলটা পড়া যায়নি'); }
 };
@@ -665,7 +665,7 @@ $('musicInput').onchange = async () => {
   if (file.size > 12e6) return toast('১২MB-এর ছোট গান দিন');
   try {
     const buffer = await decodeAudio(await file.arrayBuffer());
-    P.music = { buffer, name: file.name.slice(0, 24), volume: 0.35, duck: true };
+    P.music = { blob: file, buffer, name: file.name.slice(0, 24), volume: 0.35, duck: true };
     $('music').src = URL.createObjectURL(file);
     openPanel('music');
   } catch { toast('গানটা পড়া যায়নি'); }
@@ -689,7 +689,7 @@ async function startRecording() {
       try {
         const blob = new Blob(chunks, { type: chunks[0]?.type });
         const buffer = await decodeAudio(await blob.arrayBuffer());
-        project.voices.push({ t, buffer, volume: 1, audio: new Audio(URL.createObjectURL(blob)) });
+        project.voices.push({ blob, t, buffer, volume: 1, audio: new Audio(URL.createObjectURL(blob)) });
       } catch { toast('রেকর্ডটা পড়া যায়নি'); }
       if (project === P && panel === 'voice') openPanel('voice');
     };
@@ -700,10 +700,10 @@ function stopRecording() { if (recorder?.state === 'recording') recorder.stop();
 
 /* ---------- export: canvas-এ আঁকা overlay + Media3 ---------- */
 const RATIOS = { '9:16': 9 / 16, '1:1': 1, '4:5': 4 / 5, '16:9': 16 / 9 };
-function targetSize(iw, ih, ratioKey) {
+function targetSize(iw, ih, ratioKey, res) {
   let w = iw || 720, h = ih || 1280;
   if (RATIOS[ratioKey]) { const r = RATIOS[ratioKey]; w = Math.min(iw, ih * r); h = Math.min(ih, iw / r); }
-  const k = Math.min(1, 1280 / Math.max(w, h));
+  const k = res / Math.min(w, h);
   return [Math.max(2, Math.round((w * k) / 2) * 2), Math.max(2, Math.round((h * k) / 2) * 2)];
 }
 const base64Of = (blob) => new Promise((ok, fail) => {
@@ -791,7 +791,7 @@ async function buildAudio(me, dir, start, end, check) {
 $('export').onclick = () => job(async (me, check) => {
   stopRecording(); $('music').pause();
   progress('প্রস্তুত হচ্ছে', null);
-  const [width, height] = targetSize(vid.videoWidth, vid.videoHeight, P.edit.ratio);
+  const [width, height] = targetSize(vid.videoWidth, vid.videoHeight, P.edit.ratio, +$('res').value);
   const dir = `render-${P.job}`;
   check(await Media.ensureDir({ name: dir }));
   const sample = P.lines.flat().map((w) => w.w).join(' ') + P.layers.map((l) => l.text || '').join(' ') || 'ক';
@@ -808,7 +808,7 @@ $('export').onclick = () => job(async (me, check) => {
   progress('Render হচ্ছে', 0);
   me.nativeId = newId();
   check(await Media.render({
-    id: me.nativeId, src: P.path, dst, width, height,
+    id: me.nativeId, src: P.path, dst, width, height, fps: +$('fps').value,
     startMs: Math.round(start * 1000), endMs: Math.round(end * 1000),
     speed: P.edit.speed, volume: P.edit.volume, matrix: columnMajor(gradeMatrix(P.edit)),
     intro: P.edit.intro, outro: P.edit.outro, introMs: INTRO_SEC * 1000, outroMs: OUTRO_SEC * 1000,

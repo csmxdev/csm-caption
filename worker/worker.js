@@ -18,7 +18,7 @@ async function signedIn(req, project) {
     if (!jwk) return false;
     const alg = { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' };
     const key = await crypto.subtle.importKey('jwk', jwk, alg, false, ['verify']);
-    return (await crypto.subtle.verify(alg, key, b64(sig), new TextEncoder().encode(`${h}.${p}`))) && claim.sub;
+    return (await crypto.subtle.verify(alg, key, b64(sig), new TextEncoder().encode(`${h}.${p}`))) && claim;
   } catch {
     return false;
   }
@@ -60,6 +60,29 @@ function roman(word) {
   }).replace(/।/g, '.').normalize('NFC');
 }
 
+const ADMIN = 'csm.mohasin@gmail.com', FREE = 20; // ১ credit = ৩০ সেকেন্ড অডিও
+const db = (env, path, init) => fetch(`${env.DB_URL.replace(/\/$/, '')}/${path}.json?auth=${env.DB_SECRET}`, init);
+// ETag দিয়ে লেখা, যাতে একসাথে অনেক request-এও credit ভুল না হয়
+async function change(env, uid, fn) {
+  for (let i = 0; i < 5; i++) {
+    const r = await db(env, `users/${uid}`, { headers: { 'X-Firebase-ETag': 'true' } });
+    if (!r.ok) throw new Error('database সমস্যা');
+    const next = fn(await r.json());
+    const w = await db(env, `users/${uid}`, { method: 'PUT', headers: { 'if-match': r.headers.get('etag') }, body: JSON.stringify(next) });
+    if (w.ok) return next;
+  }
+  throw new Error('আবার চেষ্টা করুন');
+}
+const PROMPTS = { bn: 'নিচে শুদ্ধ বাংলা বানানে কথাগুলো লেখা হলো। যেমন: আপনি কেমন আছেন? আজকের ভিডিওতে আমরা দেখব।', en: 'Clear English with correct spelling and punctuation.' };
+const FIXER = 'You proofread speech-to-text captions. Fix only spelling mistakes and obviously misheard words, using the context. Never translate, add, remove, merge or split words. Input is a JSON array of words. Reply with only a JSON array of exactly the same length.';
+async function polish(env, words) {
+  try {
+    const r = await env.AI.run('@cf/meta/llama-3.3-70b-instruct-fp8-fast', { messages: [{ role: 'system', content: FIXER }, { role: 'user', content: JSON.stringify(words.map((x) => x.w)) }], max_tokens: 2048, temperature: 0 });
+    const out = Array.isArray(r.response) ? r.response : JSON.parse(r.response.match(/\[[\s\S]*\]/)[0]);
+    if (out.length === words.length) words.forEach((x, i) => { if (typeof out[i] === 'string' && out[i].trim()) x.w = out[i].trim(); });
+  } catch {} // ঠিক করা না গেলে Whisper-এর লেখাই থাকবে
+}
+
 export default {
   async fetch(req, env) {
     if (req.method === 'OPTIONS') return new Response(null, { headers: CORS });
@@ -67,9 +90,18 @@ export default {
     if (!user) return json({ error: 'আবার sign in করুন' }, 401);
     const u = new URL(req.url);
     try {
+      const uid = user.sub, admin = user.email === ADMIN && user.email_verified === true;
+      if (u.pathname === '/api/admin' && req.method === 'POST') {
+        if (!admin) return json({ error: 'অনুমতি নেই' }, 403);
+        const b = await req.json();
+        if (/^[\w-]+$/.test(b.uid || '')) await change(env, b.uid, (x) => ({ ...x, credits: Math.max(0, (x?.credits || 0) + (Math.trunc(b.add) || 0)), disabled: b.disabled ?? x?.disabled ?? false }));
+        return json({ users: await (await db(env, 'users')).json() });
+      }
+      const me = await change(env, uid, (x) => x || { email: user.email, credits: FREE, disabled: false });
+      if (me.disabled && !admin) return json({ error: 'আপনার account বন্ধ আছে' }, 403);
       if (u.pathname === '/api/unlock' && req.method === 'POST') {
         // বারবার আন্দাজ ঠেকাতে: প্রতি account মিনিটে ৫ বার
-        if (!(await env.PIN_LIMIT.limit({ key: user })).success) return json({ error: 'অনেকবার চেষ্টা, ১ মিনিট পরে দিন' }, 429);
+        if (!(await env.PIN_LIMIT.limit({ key: uid })).success) return json({ error: 'অনেকবার চেষ্টা, ১ মিনিট পরে দিন' }, 429);
         const { pin } = await req.json();
         return env.WM_PIN && pin === env.WM_PIN ? json({ ok: true }) : json({ error: 'PIN ভুল' }, 403);
       }
@@ -80,6 +112,11 @@ export default {
       if (!buf.byteLength) return json({ error: 'অডিও খালি' }, 400);
       if (buf.byteLength > 20 * 1024 * 1024) return json({ error: 'এই অংশটা বড়, আবার চেষ্টা করুন' }, 400);
 
+      if (!admin) {
+        let ok = false;
+        await change(env, uid, (x) => { ok = x.credits > 0; return ok ? { ...x, credits: x.credits - 1 } : x; });
+        if (!ok) return json({ error: 'Credit শেষ। Admin-এর সাথে যোগাযোগ করুন' }, 429);
+      }
       const bytes = new Uint8Array(buf);
       let bin = '';
       for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
@@ -88,6 +125,8 @@ export default {
       if (lang === 'bn' || lang === 'en') body.language = lang;
 
       if (lang === 'hinglish') body.language = 'hi';
+
+      if (PROMPTS[lang]) body.initial_prompt = PROMPTS[lang];
 
       const r = await env.AI.run('@cf/openai/whisper-large-v3-turbo', body);
 
@@ -105,6 +144,7 @@ export default {
           t.forEach((w, i) => words.push({ w, s: +(s.start + i * step).toFixed(2), e: +(s.start + (i + 1) * step).toFixed(2) }));
         }
       }
+      if (lang !== 'hinglish' && words.length) await polish(env, words);
       if (lang === 'hinglish') for (const x of words) x.w = roman(x.w);
       return json({ words });
     } catch (e) {

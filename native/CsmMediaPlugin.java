@@ -28,6 +28,7 @@ import androidx.media3.common.audio.ChannelMixingMatrix;
 import androidx.media3.common.audio.SonicAudioProcessor;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.effect.BitmapOverlay;
+import androidx.media3.effect.FrameDropEffect;
 import androidx.media3.effect.MatrixTransformation;
 import androidx.media3.effect.OverlayEffect;
 import androidx.media3.effect.OverlaySettings;
@@ -428,6 +429,7 @@ public class CsmMediaPlugin extends Plugin {
                 int width = call.getInt("width", 720);
                 int height = call.getInt("height", 1280);
                 List<Effect> video = new ArrayList<>();
+                video.add(FrameDropEffect.createDefaultFrameDropEffect(call.getInt("fps", 60) / speed));
                 video.add(Presentation.createForWidthAndHeight(width, height, Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP));
 
                 float[] grade = floats(call.getArray("matrix"));
