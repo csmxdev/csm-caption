@@ -139,20 +139,33 @@ $('openSettings').addEventListener('click', adminPanel);
 const show_ = show; show = (n, p) => { if (screen === 'editor') save(true); show_(n, p); if (n === 'home') listDrafts(); };
 if (screen === 'home') listDrafts();
 
-// caption engine বাছাই ও bug log
+// Bug log
 let logs = [];
 try { logs = JSON.parse(store.get('logs') || '[]'); } catch {}
 const logBox = el('pre', { style: 'white-space:pre-wrap;word-break:break-word;font-size:11px;max-height:45vh;overflow:auto;user-select:text' });
+let captionRunActive = false;
+const captionRunLog = $('captionRunLog');
 function dlog(text) {
-  logs.push(`${new Date().toLocaleTimeString()} ${text}`); logs = logs.slice(-80);
+  const entry = `${new Date().toLocaleTimeString()} ${text}`;
+  logs.push(entry); logs = logs.slice(-200);
   store.set('logs', JSON.stringify(logs)); logBox.textContent = logs.join('\n');
+  if (captionRunActive) {
+    captionRunLog.textContent += `${entry}\n`;
+    captionRunLog.scrollTop = captionRunLog.scrollHeight;
+  }
 }
+function beginCaptionRun(label) {
+  captionRunActive = true;
+  captionRunLog.textContent = '';
+  dlog(`নতুন run · ${label}`);
+}
+function endCaptionRun() { captionRunActive = false; }
 logBox.textContent = logs.join('\n');
 window.addEventListener('error', (e) => dlog(`JS error: ${e.message} (${e.filename.split('/').pop()}:${e.lineno})`));
 window.addEventListener('unhandledrejection', (e) => dlog(`Promise error: ${e.reason?.message || e.reason}`));
 const toast_ = toast; toast = (t) => { if (t.startsWith('❌')) dlog(t); toast_(t); };
 $('settings').append(el('div', { className: 'card' }, el('b', { textContent: 'Caption engine' }),
-  select('engine', [['auto', 'Auto (Gemini, না হলে Worker AI)'], ['gemini', 'শুধু Gemini'], ['worker', 'শুধু Worker AI']], 'auto'),
+  el('p', { className: 'dim', textContent: 'Caption তৈরি করার সময় ভাষা, engine এবং server বেছে নিন।' }),
   el('b', { textContent: 'Bug log' }), logBox,
   ghost('Log copy করুন', () => navigator.clipboard.writeText(logs.join('\n')).then(() => toast('Copy হয়েছে'), () => toast('চেপে ধরে copy করুন'))),
   ghost('Log মুছুন', () => { logs = []; store.set('logs', ''); logBox.textContent = ''; })));

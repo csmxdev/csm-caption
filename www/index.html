@@ -93,7 +93,24 @@
   </div>
   <b id="pct"></b>
   <p id="stage_text"></p>
+  <pre id="captionRunLog" aria-live="polite"></pre>
   <button id="cancel" class="ghost small">বাতিল</button>
+</div>
+
+<div id="captionSetup" class="modal-layer" hidden role="dialog" aria-modal="true" aria-labelledby="captionStepTitle">
+  <div class="wizard-card">
+    <div class="wizard-top"><span id="captionStepCount"></span><button id="captionClose" class="icon" aria-label="বন্ধ করুন">×</button></div>
+    <div class="wizard-progress"><i id="captionStepProgress"></i></div>
+    <p class="eyebrow">AI CAPTION SETUP</p>
+    <h2 id="captionStepTitle"></h2>
+    <p id="captionStepHint" class="dim"></p>
+    <div id="captionChoices" class="wizard-choices"></div>
+    <p id="captionSetupError" class="err"></p>
+    <div class="wizard-actions">
+      <button id="captionBack" class="ghost small">পেছনে</button>
+      <button id="captionNext" class="primary small">পরের ধাপ</button>
+    </div>
+  </div>
 </div>
 
 <div id="done" class="screen" hidden>

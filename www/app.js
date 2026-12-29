@@ -75,30 +75,35 @@ async function token() {
   }
   return session.token;
 }
-async function transcribeChunk(blob, lang) {
+async function transcribeChunk(blob, lang, choice) {
   const urls = apiUrls();
   if (!urls.length) throw new Error('Server ঠিকানা পাওয়া যায়নি');
-  let lastErr;
-  for (const base of urls) {
-    try {
-      const r = await fetch(`${base}/api/transcribe`, {
-        method: 'POST', signal: AbortSignal.timeout(130000),
-        headers: { authorization: `Bearer ${await token()}`, 'x-lang': lang, 'x-engine': store.get('engine') || 'auto', 'content-type': 'application/octet-stream' },
-        body: blob,
-      }).catch((e) => { throw new Error(e.name === 'TimeoutError' ? '১৩০ সেকেন্ডে server থেকে উত্তর আসেনি' : 'Server-এ পৌঁছানো যায়নি: ' + e.message); });
-      const data = await r.json().catch(() => ({ error: `Error ${r.status}` }));
-      dlog(`Server ${r.status}, engine: ${data.engine || '-'}, শব্দ: ${data.words?.length ?? 0}`);
-      (data.log || []).forEach(dlog);
-      if (data.error) {
-        if (r.status === 429 || r.status >= 500) { lastErr = new Error(data.error); continue; } // এই worker ব্যস্ত/ডাউন, পরেরটা try করা হবে
-        throw new Error(data.error); // credit শেষ ইত্যাদি user-error হলে worker বদলে লাভ নেই
-      }
-      return data;
-    } catch (e) {
-      lastErr = e;
-    }
+  const base = choice.engine === 'worker' ? urls[choice.server - 1] : urls[(choice.server - 1) % urls.length];
+  if (!base) throw new Error(`${choice.engine === 'worker' ? 'Worker' : 'Gemini'} Server ${choice.server} পাওয়া যায়নি`);
+  dlog(`${choice.engine === 'gemini' ? `Gemini Server ${choice.server}` : `Worker Server ${choice.server}`} এ পাঠানো হচ্ছে`);
+  let r;
+  try {
+    r = await fetch(`${base}/api/transcribe`, {
+      method: 'POST', signal: AbortSignal.timeout(130000),
+      headers: {
+        authorization: `Bearer ${await token()}`, 'x-lang': lang, 'x-engine': choice.engine,
+        'x-server': String(choice.server), 'content-type': 'application/octet-stream',
+      },
+      body: blob,
+    });
+  } catch (e) {
+    const message = e.name === 'TimeoutError' ? '১৩০ সেকেন্ডে server থেকে উত্তর আসেনি' : 'Server-এ পৌঁছানো যায়নি: ' + e.message;
+    dlog(`${choice.engine} Server ${choice.server} ব্যর্থ: ${message}`);
+    throw new Error(message);
   }
-  throw lastErr;
+  const data = await r.json().catch(() => ({ error: `Error ${r.status}` }));
+  dlog(`${choice.engine} Server ${choice.server}: HTTP ${r.status}, engine ${data.engine || '-'}, শব্দ ${data.words?.length ?? 0}`);
+  (data.log || []).forEach(dlog);
+  if (data.error) {
+    dlog(`Server ${choice.server} error: ${data.error}`);
+    throw new Error(data.error);
+  }
+  return data;
 }
 
 /* ---------- lock ও settings ---------- */
@@ -618,36 +623,128 @@ async function job(fn) {
   if (task === me) { task = null; $('progress').hidden = true; }
 }
 
-/* ---------- AI Caption: ফোনেই অডিও বের করে, শুধু ৩০ সেকেন্ডের অডিও chunk সার্ভারে পাঠায় ---------- */
+/* ---------- AI Caption setup and transcription ---------- */
 const CHUNK = 30;
+const captionLanguages = [
+  ['bn', 'বাংলা', 'Bangla'],
+  ['en', 'English', 'English'],
+  ['hinglish', 'Hinglish', 'হিন্দি কথা, English অক্ষর'],
+  ['auto', 'Auto detect', 'ভাষা নিজে থেকে শনাক্ত করবে'],
+];
+let captionChoice = { lang: 'bn', engine: '', server: 0 };
+let captionStep = 0;
+const captionSteps = [
+  { title: 'কোন ভাষায় caption চান?', hint: 'ভিডিওতে যে ভাষায় কথা বলা হয়েছে সেটি বেছে নিন।', choices: () => captionLanguages.map(([id, title, hint]) => ({ id, title, hint })) },
+  { title: 'Caption engine বাছুন', hint: 'আপনার কাজের জন্য কোন service ব্যবহার হবে সেটি নির্বাচন করুন।', choices: () => [
+    { id: 'gemini', title: 'Gemini', hint: `${geminiServerCount()}টি server${geminiServerCount() === 1 ? '' : ' আছে'} · উন্নত transcription`, disabled: !geminiServerCount() },
+    { id: 'worker', title: 'Worker AI', hint: `${apiUrls().length}টি server${apiUrls().length === 1 ? '' : ' আছে'} · দ্রুত ও সহজ`, disabled: !apiUrls().length },
+  ] },
+  { title: 'একটি server বাছুন', hint: 'এই caption run-এ নির্বাচিত server-ই ব্যবহার হবে।', choices: () => {
+    const count = captionChoice.engine === 'gemini' ? geminiServerCount() : apiUrls().length;
+    return Array.from({ length: count }, (_, i) => ({
+      id: String(i + 1), title: `Server ${i + 1}`,
+      hint: captionChoice.engine === 'gemini' ? `Gemini API key ${i + 1}` : `Worker account ${i + 1}`,
+    }));
+  } },
+];
+function geminiServerCount() {
+  const count = Number(window.GEMINI_SERVER_COUNT);
+  return Number.isInteger(count) && count > 0 ? count : 0;
+}
+function renderCaptionStep() {
+  const step = captionSteps[captionStep], options = step.choices();
+  $('captionStepCount').textContent = `ধাপ ${captionStep + 1} / ${captionSteps.length}`;
+  $('captionStepProgress').style.width = `${((captionStep + 1) / captionSteps.length) * 100}%`;
+  $('captionStepTitle').textContent = step.title;
+  $('captionStepHint').textContent = step.hint;
+  $('captionSetupError').textContent = options.length ? '' : 'এই engine-এর কোনো server configured নেই।';
+  $('captionChoices').replaceChildren(...options.map((option) => {
+    const selected = captionStep === 0 ? captionChoice.lang === option.id
+      : captionStep === 1 ? captionChoice.engine === option.id : String(captionChoice.server) === option.id;
+    const button = el('button', { type: 'button', className: 'wizard-choice' + (selected ? ' selected' : ''), disabled: !!option.disabled, 'aria-pressed': String(selected) },
+      el('span', { className: 'choice-mark', textContent: selected ? '✓' : '' }),
+      el('span', { className: 'choice-copy' }, el('b', { textContent: option.title }), el('small', { textContent: option.hint })));
+    button.onclick = () => {
+      if (captionStep === 0) captionChoice.lang = option.id;
+      else if (captionStep === 1) { captionChoice.engine = option.id; captionChoice.server = 0; }
+      else captionChoice.server = Number(option.id);
+      renderCaptionStep();
+    };
+    return button;
+  }));
+  $('captionBack').hidden = captionStep === 0;
+  $('captionNext').textContent = captionStep === captionSteps.length - 1 ? 'Caption তৈরি করুন' : 'পরের ধাপ';
+  $('captionNext').disabled = options.length === 0 || (captionStep === 0 && !captionChoice.lang)
+    || (captionStep === 1 && !captionChoice.engine) || (captionStep === 2 && !captionChoice.server);
+}
+function openCaptionSetup() {
+  captionChoice = { lang: $('lang').value || 'bn', engine: '', server: 0 };
+  captionStep = 0;
+  renderCaptionStep();
+  $('captionSetup').hidden = false;
+}
+function closeCaptionSetup() { $('captionSetup').hidden = true; }
+$('captionClose').onclick = closeCaptionSetup;
+$('captionBack').onclick = () => { if (captionStep > 0) { captionStep--; renderCaptionStep(); } };
+$('captionNext').onclick = () => {
+  if (captionStep < captionSteps.length - 1) {
+    if (captionStep === 1) captionChoice.server = 0;
+    captionStep++;
+    renderCaptionStep();
+    return;
+  }
+  const choice = { ...captionChoice };
+  closeCaptionSetup();
+  if (P.lines.length && !confirm('আগের caption মুছে নতুন বানাবে?')) return;
+  $('lang').value = choice.lang;
+  runCaption(choice);
+};
+$('captionSetup').addEventListener('click', (e) => { if (e.target === $('captionSetup')) closeCaptionSetup(); });
 function autoCaption() {
   if (!P.hasAudio) return toast('এই ভিডিওতে কোনো অডিও ট্র্যাক নেই');
-  if (P.lines.length && !confirm('আগের caption মুছে নতুন বানাবে?')) return;
+  openCaptionSetup();
+}
+function runCaption(choice) {
+  if (task) return toast('আগের কাজ শেষ হলে আবার চেষ্টা করুন');
+  if (typeof beginCaptionRun === 'function') beginCaptionRun(`${choice.engine === 'gemini' ? 'Gemini' : 'Worker AI'} Server ${choice.server} · ${captionLanguages.find(([id]) => id === choice.lang)?.[1] || choice.lang}`);
   job(async (me, check) => {
-    progress('প্রস্তুত হচ্ছে', null);
-    const { path: dir } = check(await Media.ensureDir({ name: `audio-${P.job}` }));
-    const lang = $('lang').value, words = [];
-    const count = Math.max(1, Math.ceil((P.duration - 0.3) / CHUNK));
-    for (let i = 0; i < count; i++) {
-      progress(`Caption তৈরি হচ্ছে (${i + 1}/${count})`, (i / count) * 100);
-      const offset = i * CHUNK;
-      me.nativeId = newId();
-      dlog(`অংশ ${i + 1}/${count}: অডিও বের করা শুরু`);
-      const { path } = check(await Media.extractAudio({
-        id: me.nativeId, src: P.path, dir, name: `a${i}.m4a`,
-        startMs: offset * 1000, endMs: Math.round(Math.min(P.duration, offset + CHUNK) * 1000),
-      }));
-      me.nativeId = null;
-      const blob = check(await (await fetch(Cap.convertFileSrc(path))).blob());
-      dlog(`অডিও ${Math.round(blob.size / 1024)} KB, server-এ পাঠানো হচ্ছে`);
-      progress(`AI শুনছে (${i + 1}/${count})`, ((i + 0.5) / count) * 100);
-      const d = check(await transcribeChunk(blob, lang));
-      for (const w of d.words || []) words.push({ w: w.w, s: +(w.s + offset).toFixed(2), e: +(w.e + offset).toFixed(2) });
+    try {
+      await generateCaptionRun(me, check, choice);
+    } catch (e) {
+      dlog(`Caption run ব্যর্থ: ${e.message}`);
+      throw e;
+    } finally {
+      if (typeof endCaptionRun === 'function') endCaptionRun();
     }
-    if (!words.length) throw new Error('কোনো কথা পাওয়া যায়নি');
-    P.lines = [words];
-    regroup(); openPanel('text');
   });
+}
+async function generateCaptionRun(me, check, choice) {
+  dlog(`Caption run শুরু · ${choice.engine} Server ${choice.server} · ভাষা ${choice.lang}`);
+  progress('প্রস্তুত হচ্ছে', null);
+  const { path: dir } = check(await Media.ensureDir({ name: `audio-${P.job}` }));
+  const lang = choice.lang, words = [];
+  const count = Math.max(1, Math.ceil((P.duration - 0.3) / CHUNK));
+  for (let i = 0; i < count; i++) {
+    progress(`Caption তৈরি হচ্ছে (${i + 1}/${count})`, (i / count) * 100);
+    const offset = i * CHUNK;
+    me.nativeId = newId();
+    dlog(`অংশ ${i + 1}/${count}: অডিও বের করা শুরু`);
+    const { path } = check(await Media.extractAudio({
+      id: me.nativeId, src: P.path, dir, name: `a${i}.m4a`,
+      startMs: offset * 1000, endMs: Math.round(Math.min(P.duration, offset + CHUNK) * 1000),
+    }));
+    me.nativeId = null;
+    const blob = check(await (await fetch(Cap.convertFileSrc(path))).blob());
+    dlog(`অডিও ${Math.round(blob.size / 1024)} KB, server-এ পাঠানো হচ্ছে`);
+    progress(`AI শুনছে (${i + 1}/${count})`, ((i + 0.5) / count) * 100);
+    const d = check(await transcribeChunk(blob, lang, choice));
+    for (const w of d.words || []) words.push({ w: w.w, s: +(w.s + offset).toFixed(2), e: +(w.e + offset).toFixed(2) });
+    dlog(`অংশ ${i + 1}/${count} সম্পন্ন · ${d.words?.length ?? 0}টি শব্দ`);
+  }
+  if (!words.length) throw new Error('কোনো কথা পাওয়া যায়নি');
+  P.lines = [words];
+  dlog(`Caption run সম্পন্ন · মোট ${words.length}টি শব্দ`);
+  regroup(); openPanel('text');
 }
 
 /* ---------- font, ছবি, গান, voiceover ---------- */
