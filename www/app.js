@@ -430,9 +430,9 @@ function autoCaption() {
     regroup(); openPanel('text');
   });
 }
-async function asset(me, check, blob, label) {
+async function asset(me, check, blob, label, ext) {
   const id = newId();
-  await upload(me, check(await call('sign', { job: P.job, asset: id })), blob, label);
+  await upload(me, check(await call('sign', { job: P.job, asset: id, ext })), blob, label);
   P.assets.push({ job: P.job, id });
   return id;
 }
@@ -472,8 +472,8 @@ $('export').onclick = () => job(async (me, check) => {
   await ensureVideo(me, check);
   // প্রতিটা job-এর জন্য asset আলাদা করে পাঠাতে হয়
   let fontAsset = null, logoAsset = null;
-  if (style.font === 'CsmCustom') fontAsset = P.fontSent ||= await asset(me, check, P.fontFile, 'Font আপলোড হচ্ছে');
-  if (P.edit.logo) logoAsset = P.logoSent ||= await asset(me, check, P.logoBlob, 'Logo আপলোড হচ্ছে');
+  if (style.font === 'CsmCustom') fontAsset = P.fontSent ||= await asset(me, check, P.fontFile, 'Font আপলোড হচ্ছে', 'ttf');
+  if (P.edit.logo) logoAsset = P.logoSent ||= await asset(me, check, P.logoBlob, 'Logo আপলোড হচ্ছে', 'png');
   const rid = newId();
   P.rids.push({ job: P.job, id: rid });
   progress('Render শুরু হচ্ছে', null);
