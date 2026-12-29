@@ -39,7 +39,7 @@ export default {
       switch (u.pathname) {
         case '/api/sign': {
           // asset = নিজের font বা logo
-          const [kind, name] = body.asset ? ['raw', `asset-${body.asset}`] : ['video', 'in'];
+          const [kind, name] = body.asset ? ['raw', `asset-${body.asset}.bin`] : ['video', 'in'];
           return json({ url: api(env, kind, 'upload'), fields: await signed(env, { public_id: `${dir}/${name}` }) });
         }
         case '/api/transcribe':
@@ -67,7 +67,7 @@ export default {
         case '/api/delete': {
           const items = [['video', `${dir}/in`], ['raw', `${dir}/words.json`]];
           for (const r of body.rids || []) if (isId(r)) items.push(['video', `${dir}/out-${r}`], ['raw', `${dir}/conf-${r}.json`], ['raw', `${dir}/done-${r}.json`]);
-          for (const a of body.assets || []) if (isId(a)) items.push(['raw', `${dir}/asset-${a}`]);
+          for (const a of body.assets || []) if (isId(a)) items.push(['raw', `${dir}/asset-${a}.bin`]);
           for (const [kind, pid] of items) {
             const res = await fetch(api(env, kind, 'destroy'), { method: 'POST', body: form(await signed(env, { public_id: pid, invalidate: 'true' })) });
             if (!res.ok) throw new Error(`Cloudinary ${res.status}`);
