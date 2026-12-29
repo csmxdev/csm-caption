@@ -77,11 +77,13 @@ async function token() {
 }
 async function transcribeChunk(blob, lang) {
   const r = await fetch(`${apiBase()}/api/transcribe`, {
-    method: 'POST',
-    headers: { authorization: `Bearer ${await token()}`, 'x-lang': lang, 'content-type': 'application/octet-stream' },
+    method: 'POST', signal: AbortSignal.timeout(130000),
+    headers: { authorization: `Bearer ${await token()}`, 'x-lang': lang, 'x-engine': store.get('engine') || 'auto', 'content-type': 'application/octet-stream' },
     body: blob,
-  });
+  }).catch((e) => { throw new Error(e.name === 'TimeoutError' ? '১৩০ সেকেন্ডে server থেকে উত্তর আসেনি' : 'Server-এ পৌঁছানো যায়নি: ' + e.message); });
   const data = await r.json().catch(() => ({ error: `Error ${r.status}` }));
+  dlog(`Server ${r.status}, engine: ${data.engine || '-'}, শব্দ: ${data.words?.length ?? 0}`);
+  (data.log || []).forEach(dlog);
   if (data.error) throw new Error(data.error);
   return data;
 }
@@ -121,7 +123,7 @@ async function loadMore() {
     if (run !== pickRun) return;
     offset += items.length;
     for (const it of items) {
-      const b = el('button', { className: 'item' }, el('img', { src: it.thumb, alt: it.name }));
+      const b = el('button', { className: 'item' }, el('img', { src: it.thumb || 'icon.png', alt: '', onerror: (e) => { e.target.onerror = null; e.target.src = 'icon.png'; } }));
       if (pickType === 'video') b.append(el('span', { textContent: clock(it.duration) }));
       b.onclick = () => onPick(it);
       $('grid').append(b);
@@ -172,6 +174,7 @@ vid.onloadedmetadata = async () => {
   try {
     const { frames, hasAudio } = await Media.frames({ path: P.path, count });
     P.hasAudio = hasAudio;
+    if (P.job === job && !P.thumb) P.thumb = frames[0];
     if (P.job === job) $('film').replaceChildren(...frames.map((f) => { const i = el('i'); i.style.backgroundImage = `url(${f})`; return i; }));
   } catch {}
 };
@@ -616,12 +619,15 @@ function autoCaption() {
       progress(`Caption তৈরি হচ্ছে (${i + 1}/${count})`, (i / count) * 100);
       const offset = i * CHUNK;
       me.nativeId = newId();
+      dlog(`অংশ ${i + 1}/${count}: অডিও বের করা শুরু`);
       const { path } = check(await Media.extractAudio({
         id: me.nativeId, src: P.path, dir, name: `a${i}.m4a`,
         startMs: offset * 1000, endMs: Math.round(Math.min(P.duration, offset + CHUNK) * 1000),
       }));
       me.nativeId = null;
       const blob = check(await (await fetch(Cap.convertFileSrc(path))).blob());
+      dlog(`অডিও ${Math.round(blob.size / 1024)} KB, server-এ পাঠানো হচ্ছে`);
+      progress(`AI শুনছে (${i + 1}/${count})`, ((i + 0.5) / count) * 100);
       const d = check(await transcribeChunk(blob, lang));
       for (const w of d.words || []) words.push({ w: w.w, s: +(w.s + offset).toFixed(2), e: +(w.e + offset).toFixed(2) });
     }

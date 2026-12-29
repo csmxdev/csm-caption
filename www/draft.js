@@ -42,7 +42,7 @@ $('export').parentElement.style.flexWrap = 'wrap';
 const drafts = el('div', { id: 'drafts' }); $('newProject').after(drafts);
 async function listDrafts() {
   const all = (await tx('readonly', (s) => s.getAll())).sort((a, b) => b.at - a.at);
-  const card = (d, open, ...btns) => el('div', { className: 'proj' }, el('button', { onclick: open }, el('img', { src: d.thumb, alt: '' }), el('span', { textContent: clock(d.duration || 0) })),
+  const card = (d, open, ...btns) => el('div', { className: 'proj' }, el('button', { onclick: open }, el('img', { src: d.thumb || 'icon.png', alt: '', onerror: (e) => { e.target.onerror = null; e.target.src = 'icon.png'; } }), el('span', { textContent: clock(d.duration || 0) })),
     el('b', { textContent: d.name || 'Draft' }), el('small', { textContent: new Date(d.at).toLocaleDateString('bn-BD') }), el('div', {}, ...btns));
   const btn = (textContent, onclick) => el('button', { className: 'mini', textContent, onclick });
   drafts.replaceChildren(...all.map((d) => card(d, () => openDraft(d), btn('☁↑', () => upload(d)),
@@ -138,3 +138,21 @@ async function adminPanel() {
 $('openSettings').addEventListener('click', adminPanel);
 const show_ = show; show = (n, p) => { if (screen === 'editor') save(true); show_(n, p); if (n === 'home') listDrafts(); };
 if (screen === 'home') listDrafts();
+
+// caption engine বাছাই ও bug log
+let logs = [];
+try { logs = JSON.parse(store.get('logs') || '[]'); } catch {}
+const logBox = el('pre', { style: 'white-space:pre-wrap;word-break:break-word;font-size:11px;max-height:45vh;overflow:auto;user-select:text' });
+function dlog(text) {
+  logs.push(`${new Date().toLocaleTimeString()} ${text}`); logs = logs.slice(-80);
+  store.set('logs', JSON.stringify(logs)); logBox.textContent = logs.join('\n');
+}
+logBox.textContent = logs.join('\n');
+window.addEventListener('error', (e) => dlog(`JS error: ${e.message} (${e.filename.split('/').pop()}:${e.lineno})`));
+window.addEventListener('unhandledrejection', (e) => dlog(`Promise error: ${e.reason?.message || e.reason}`));
+const toast_ = toast; toast = (t) => { if (t.startsWith('❌')) dlog(t); toast_(t); };
+$('settings').append(el('div', { className: 'card' }, el('b', { textContent: 'Caption engine' }),
+  select('engine', [['auto', 'Auto (Gemini, না হলে Worker AI)'], ['gemini', 'শুধু Gemini'], ['worker', 'শুধু Worker AI']], 'auto'),
+  el('b', { textContent: 'Bug log' }), logBox,
+  ghost('Log copy করুন', () => navigator.clipboard.writeText(logs.join('\n')).then(() => toast('Copy হয়েছে'), () => toast('চেপে ধরে copy করুন'))),
+  ghost('Log মুছুন', () => { logs = []; store.set('logs', ''); logBox.textContent = ''; })));
