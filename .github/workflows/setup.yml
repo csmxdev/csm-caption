@@ -4,8 +4,16 @@ jobs:
   setup:
     runs-on: ubuntu-latest
     env:
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
-      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+      CF_API_TOKEN_1: ${{ secrets.CF_API_TOKEN_1 }}
+      CF_ACCOUNT_ID_1: ${{ secrets.CF_ACCOUNT_ID_1 }}
+      CF_API_TOKEN_2: ${{ secrets.CF_API_TOKEN_2 }}
+      CF_ACCOUNT_ID_2: ${{ secrets.CF_ACCOUNT_ID_2 }}
+      CF_API_TOKEN_3: ${{ secrets.CF_API_TOKEN_3 }}
+      CF_ACCOUNT_ID_3: ${{ secrets.CF_ACCOUNT_ID_3 }}
+      CF_API_TOKEN_4: ${{ secrets.CF_API_TOKEN_4 }}
+      CF_ACCOUNT_ID_4: ${{ secrets.CF_ACCOUNT_ID_4 }}
+      CF_API_TOKEN_5: ${{ secrets.CF_API_TOKEN_5 }}
+      CF_ACCOUNT_ID_5: ${{ secrets.CF_ACCOUNT_ID_5 }}
       GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
       KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
       KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
@@ -21,10 +29,10 @@ jobs:
       - name: Secret ঠিক আছে কিনা দেখা
         run: |
           bad=0
-          for v in CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID GOOGLE_SERVICES_JSON KEYSTORE_BASE64 KEYSTORE_PASSWORD WATERMARK_PIN; do
-            n=${v/CLOUDFLARE_/CF_}
-            if [ -z "${!v}" ]; then echo "::error::Secret নেই: $n"; bad=1; fi
+          for v in GOOGLE_SERVICES_JSON KEYSTORE_BASE64 KEYSTORE_PASSWORD WATERMARK_PIN; do
+            if [ -z "${!v}" ]; then echo "::error::Secret নেই: $v"; bad=1; fi
           done
+          if [ -z "$CF_API_TOKEN_1" ] || [ -z "$CF_ACCOUNT_ID_1" ]; then echo "::error::কমপক্ষে CF_API_TOKEN_1 ও CF_ACCOUNT_ID_1 লাগবে"; bad=1; fi
           if ! [[ "$WATERMARK_PIN" =~ ^[0-9]{6}$ ]]; then echo "::error::WATERMARK_PIN ৬ সংখ্যার হতে হবে"; bad=1; fi
           exit $bad
       - name: Firebase config পড়া
@@ -46,17 +54,30 @@ jobs:
         with: { node-version: 24 }
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: 21 }
-      - name: Worker বসানো (শুধু caption-এর জন্য; Workers AI binding ধরা আছে)
+      - name: Worker বসানো (একাধিক Cloudflare account-এ; একটা quota শেষ হলে app অন্যটা দিয়ে চলবে)
         working-directory: worker
         run: |
           set -o pipefail
-          npx --yes wrangler@4 deploy --var "FIREBASE_PROJECT_ID:$FIREBASE_PROJECT_ID" --var "DB_URL:$DB_URL" 2>&1 | tee deploy.log
-          printf %s "$WATERMARK_PIN" | npx --yes wrangler@4 secret put WM_PIN
-          printf %s "$DB_SECRET" | npx --yes wrangler@4 secret put DB_SECRET
-          for n in CL_CLOUD CL_KEY CL_SECRET GEMINI_KEYS; do printf %s "${!n}" | npx --yes wrangler@4 secret put $n; done
-          URL=$(grep -oE 'https://[a-zA-Z0-9.-]+\.workers\.dev' deploy.log | head -1)
-          if [ -z "$URL" ]; then echo "::error::workers.dev URL পাওয়া যায়নি"; exit 1; fi
-          echo "window.API_URL='$URL';window.FIREBASE_KEY='$FIREBASE_KEY';window.GOOGLE_CLIENT_ID='$GOOGLE_CLIENT_ID';" > ../www/config.js
+          urls=""
+          i=1
+          while [ $i -le 5 ]; do
+            tok_var="CF_API_TOKEN_$i"; acc_var="CF_ACCOUNT_ID_$i"
+            tok="${!tok_var}"; acc="${!acc_var}"
+            if [ -z "$tok" ]; then i=$((i+1)); continue; fi
+            echo "— Cloudflare account #$i এ deploy হচ্ছে —"
+            export CLOUDFLARE_API_TOKEN="$tok" CLOUDFLARE_ACCOUNT_ID="$acc"
+            npx --yes wrangler@4 deploy --var "FIREBASE_PROJECT_ID:$FIREBASE_PROJECT_ID" --var "DB_URL:$DB_URL" 2>&1 | tee deploy.log
+            printf %s "$WATERMARK_PIN" | npx --yes wrangler@4 secret put WM_PIN
+            printf %s "$DB_SECRET" | npx --yes wrangler@4 secret put DB_SECRET
+            for n in CL_CLOUD CL_KEY CL_SECRET GEMINI_KEYS; do printf %s "${!n}" | npx --yes wrangler@4 secret put $n; done
+            u=$(grep -oE 'https://[a-zA-Z0-9.-]+\.workers\.dev' deploy.log | head -1)
+            if [ -z "$u" ]; then echo "::error::account #$i এ workers.dev URL পাওয়া যায়নি"; exit 1; fi
+            urls="${urls:+$urls,}$u"
+            unset CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID
+            i=$((i+1))
+          done
+          if [ -z "$urls" ]; then echo "::error::কমপক্ষে একটা CF account (CF_API_TOKEN_1/CF_ACCOUNT_ID_1) লাগবে"; exit 1; fi
+          echo "window.API_URLS='$urls';window.FIREBASE_KEY='$FIREBASE_KEY';window.GOOGLE_CLIENT_ID='$GOOGLE_CLIENT_ID';" > ../www/config.js
       - name: APK বানানো
         run: |
           npm install
