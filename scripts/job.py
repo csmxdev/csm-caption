@@ -1,5 +1,6 @@
-import base64, glob, hashlib, json, os, subprocess, sys, time
+import base64, glob, hashlib, json, os, re, subprocess, sys, time
 import requests
+from fontTools.ttLib import TTFont
 
 E = os.environ
 JOB, MODE, RID = E.get("JOB", ""), E.get("MODE", ""), E.get("RID", "")
@@ -79,7 +80,7 @@ def transcribe():
 
 
 def color(hexv):
-    h = hexv.lstrip("#")
+    h = str(hexv).lstrip("#")
     if len(h) != 6 or any(c not in "0123456789abcdefABCDEF" for c in h):
         h = "FFFFFF"
     return f"&H{h[4:6]}{h[2:4]}{h[0:2]}&"
@@ -91,15 +92,44 @@ def ts(t):
 
 
 def clean(t):
-    return " ".join(t.replace("{", "").replace("}", "").replace("\\", "").split())
+    return " ".join(str(t).replace("{", "").replace("}", "").replace("\\", "").split())
 
 
-def build_ass(conf, w, h):
+def num(v, lo, hi, default):
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        return default
+    return min(max(v, lo), hi) if v == v else default
+
+
+FILTERS = {
+    "bright": "eq=brightness=0.06",
+    "vivid": "eq=saturation=1.4:contrast=1.08",
+    "warm": "colorbalance=rs=0.1:gs=0.02:bs=-0.1:rm=0.08:bm=-0.08",
+    "cinema": "eq=contrast=1.15:saturation=0.85:brightness=-0.02",
+    "bw": "hue=s=0",
+}
+RATIOS = {"9:16": 9 / 16, "1:1": 1.0, "4:5": 4 / 5, "16:9": 16 / 9}
+NOTO = "fonts/NotoSansBengali-Bold.ttf"
+
+
+def font_info(path):
+    """libass-এর font size = (ascent+descent); preview-এর CSS px-এর সাথে মেলাতে অনুপাত লাগে"""
+    f = TTFont(path, fontNumber=0)
+    os2, upm = f["OS/2"], f["head"].unitsPerEm
+    k = (os2.usWinAscent + os2.usWinDescent) / upm
+    return f["name"].getDebugName(1).replace(",", " "), k if k > 0 else 1.3
+
+
+def build_ass(conf, w, h, font_path=NOTO):
     st = conf["style"]
-    font = st.get("font") if st.get("font") in ("Hind Siliguri", "Noto Sans Bengali") else "Hind Siliguri"
-    size = int(min(w, h) * min(max(float(st.get("size", 8)), 3), 16) / 100)
+    font, k = font_info(font_path)
+    bold = 0 if st.get("fontAsset") else -1
+    px = min(w, h) * num(st.get("size"), 3, 18, 8) / 100
+    size = int(px * k)
     main, hi = color(st.get("color", "#FFFFFF")), color(st.get("highlight", "#FFE000"))
-    align = {"bottom": 2, "middle": 5, "top": 8}.get(st.get("position"), 2)
+    pos = f"\\an5\\pos({int(w * num(st.get('x'), 0, 1, 0.5))},{int(h * num(st.get('y'), 0, 1, 0.82))})"
     out = f"""[Script Info]
 ScriptType: v4.00+
 PlayResX: {w}
@@ -108,7 +138,7 @@ WrapStyle: 0
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, OutlineColour, BackColour, Bold, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: C,{font},{size},{main},&H000000&,&H80000000&,-1,1,{max(2, size // 14)},1,{align},{w // 20},{w // 20},{h // 10},1
+Style: C,{font},{size},{main},&H000000&,&H80000000&,{bold},1,{max(2, int(px // 14))},1,5,{w // 20},{w // 20},0,1
 
 [Events]
 Format: Layer, Start, End, Style, Text
@@ -119,7 +149,7 @@ Format: Layer, Start, End, Style, Text
         if not ws:
             continue
         if tpl == "minimal":
-            out += f"Dialogue: 0,{ts(ws[0]['s'])},{ts(ws[-1]['e'])},C,{{\\fad(120,120)}}{' '.join(clean(x['w']) for x in ws)}\n"
+            out += f"Dialogue: 0,{ts(ws[0]['s'])},{ts(ws[-1]['e'])},C,{{{pos}\\fad(120,120)}}{' '.join(clean(x['w']) for x in ws)}\n"
             continue
         for i, cur in enumerate(ws):
             end = ws[i + 1]["s"] if i + 1 < len(ws) else cur["e"]
@@ -127,34 +157,87 @@ Format: Layer, Start, End, Style, Text
                 text = f"{{\\c{hi}\\fscx70\\fscy70\\t(0,120,\\fscx115\\fscy115)}}{clean(cur['w'])}"
             else:
                 parts = []
-                for j, x in enumerate(ws):
+                for j, x in enumerate(ws[: i + 1] if tpl == "reveal" else ws):
                     t = clean(x["w"])
                     if j == i:
-                        tag = f"\\c{hi}" if tpl == "karaoke" else f"\\3c{hi}\\c&H000000&\\bord{max(4, size // 5)}"
+                        if tpl == "box":
+                            tag = f"\\3c{hi}\\c&H000000&\\bord{max(4, int(px * 0.16))}\\shad0"
+                        elif tpl == "neon":
+                            tag = f"\\3c{hi}\\bord{max(3, int(px * 0.12))}\\blur{max(3, int(px * 0.1))}"
+                        else:
+                            tag = f"\\c{hi}"
                         t = f"{{{tag}}}{t}{{\\r}}"
                     parts.append(t)
                 text = " ".join(parts)
-            out += f"Dialogue: 0,{ts(cur['s'])},{ts(end)},C,{text}\n"
+            out += f"Dialogue: 0,{ts(cur['s'])},{ts(end)},C,{{{pos}}}{text}\n"
     return out
 
 
-def burn(src, conf, dst):
-    scale = "scale=1280:1280:force_original_aspect_ratio=decrease:force_divisible_by=2"
-    run("ffmpeg", "-y", "-i", src, "-vf", scale, "-frames:v", "1", "frame.png")
-    w, h = map(int, subprocess.check_output(["ffprobe", "-v", "error", "-show_entries", "stream=width,height",
-                                             "-of", "csv=p=0", "frame.png"]).decode().strip().split(",")[:2])
+def probe(path, entries, stream=None):
+    cmd = ["ffprobe", "-v", "error", "-show_entries", entries, "-of", "csv=p=0"]
+    if stream:
+        cmd += ["-select_streams", stream]
+    return subprocess.check_output(cmd + [path]).decode().strip()
+
+
+def burn(src, conf, dst, font_path=NOTO, logo=None):
+    ed = conf.get("edit") or {}
+    pre = []
+    if ed.get("ratio") in RATIOS:
+        r = RATIOS[ed["ratio"]]
+        pre.append(f"crop=w='min(iw,ih*{r})':h='min(ih,iw/{r})'")
+    pre.append("scale=1280:1280:force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1")
+    run("ffmpeg", "-y", "-i", src, "-vf", ",".join(pre), "-frames:v", "1", "frame.png")
+    w, h = map(int, probe("frame.png", "stream=width,height").split(",")[:2])
     with open("sub.ass", "w", encoding="utf-8") as f:
-        f.write(build_ass(conf, w, h))
-    run("ffmpeg", "-y", "-i", src, "-vf", f"{scale},ass=sub.ass:fontsdir=fonts", "-c:v", "libx264",
-        "-preset", "veryfast", "-crf", "24", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k",
-        "-movflags", "+faststart", dst)
+        f.write(build_ass(conf, w, h, font_path))
+    if ed.get("filter") in FILTERS:
+        pre.append(FILTERS[ed["filter"]])
+    pre.append("ass=sub.ass:fontsdir=fonts")
+
+    total = duration(src)
+    start = num(ed.get("start"), 0, total, 0)
+    end = num(ed.get("end"), 0, total, total)
+    if end - start < 0.5:
+        start, end = 0, total
+    speed = num(ed.get("speed"), 0.5, 2, 1)
+    cut = f"trim=start={start:.2f}:end={end:.2f},setpts=(PTS-STARTPTS)/{speed},format=yuv420p"
+
+    graph = f"[0:v]{','.join(pre)}[v0];"
+    inputs = ["-i", src]
+    lg = ed.get("logo")
+    if logo and lg:
+        inputs += ["-i", logo]
+        lw = max(2, int(w * num(lg.get("size"), 5, 90, 24) / 100))
+        x, y = num(lg.get("x"), 0, 1, 0.8), num(lg.get("y"), 0, 1, 0.1)
+        graph += f"[1:v]scale={lw}:-1[lg];[v0][lg]overlay=x={int(w * x)}-w/2:y={int(h * y)}-h/2[v1];[v1]{cut}[v]"
+    else:
+        graph += f"[v0]{cut}[v]"
+    maps = ["-map", "[v]"]
+    if probe(src, "stream=index", "a"):
+        vol = num(ed.get("volume"), 0, 2, 1)
+        graph += f";[0:a]atrim=start={start:.2f}:end={end:.2f},asetpts=PTS-STARTPTS,atempo={speed},volume={vol}[a]"
+        maps += ["-map", "[a]", "-c:a", "aac", "-b:a", "128k"]
+    run("ffmpeg", "-y", *inputs, "-filter_complex", graph, *maps, "-c:v", "libx264", "-preset", "veryfast",
+        "-crf", "23", "-movflags", "+faststart", dst)
+
+
+def asset(aid, path):
+    if not re.fullmatch(r"[a-f0-9]{32}", aid or ""):
+        return None
+    download(url("raw", f"{DIR}/asset-{aid}"), path)
+    return path
 
 
 def render():
-    conf = requests.get(url("raw", f"{DIR}/conf-{RID}.json"), timeout=60)
-    conf.raise_for_status()
+    r = requests.get(url("raw", f"{DIR}/conf-{RID}.json"), timeout=60)
+    r.raise_for_status()
+    conf = r.json()
     download(url("video", f"{DIR}/in"), "in.mp4")
-    burn("in.mp4", conf.json(), "out.mp4")
+    os.makedirs("fonts", exist_ok=True)
+    font = asset(conf["style"].get("fontAsset"), "fonts/custom.ttf") or NOTO
+    lg = (conf.get("edit") or {}).get("logo") or {}
+    burn("in.mp4", conf, "out.mp4", font, asset(lg.get("asset"), "logo.png"))
     upload("video", f"{DIR}/out-{RID}", "out.mp4")
     put_json(f"done-{RID}", {"ok": True})
 

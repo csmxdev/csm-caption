@@ -31,13 +31,17 @@ export default {
     try {
       const u = new URL(req.url);
       const body = req.method === 'POST' ? await req.json() : Object.fromEntries(u.searchParams);
+      if (u.pathname === '/api/ping') return json({ ok: true });
       const { job, rid } = body;
-      if (!isId(job) || (rid && !isId(rid))) return json({ error: 'bad id' }, 400);
+      if (!isId(job) || (rid && !isId(rid)) || (body.asset && !isId(body.asset))) return json({ error: 'bad id' }, 400);
       const dir = 'capjobs/' + (await hash('SHA-256', job + env.CLOUDINARY_SECRET)).slice(0, 32);
 
       switch (u.pathname) {
-        case '/api/sign':
-          return json({ url: api(env, 'video', 'upload'), fields: await signed(env, { public_id: `${dir}/in` }) });
+        case '/api/sign': {
+          // asset = নিজের font বা logo
+          const [kind, name] = body.asset ? ['raw', `asset-${body.asset}`] : ['video', 'in'];
+          return json({ url: api(env, kind, 'upload'), fields: await signed(env, { public_id: `${dir}/${name}` }) });
+        }
         case '/api/transcribe':
           await dispatch(env, { mode: 'transcribe', job, lang: ['bn', 'en'].includes(body.lang) ? body.lang : 'auto' });
           return json({ ok: true });
@@ -63,6 +67,7 @@ export default {
         case '/api/delete': {
           const items = [['video', `${dir}/in`], ['raw', `${dir}/words.json`]];
           for (const r of body.rids || []) if (isId(r)) items.push(['video', `${dir}/out-${r}`], ['raw', `${dir}/conf-${r}.json`], ['raw', `${dir}/done-${r}.json`]);
+          for (const a of body.assets || []) if (isId(a)) items.push(['raw', `${dir}/asset-${a}`]);
           for (const [kind, pid] of items) {
             const res = await fetch(api(env, kind, 'destroy'), { method: 'POST', body: form(await signed(env, { public_id: pid, invalidate: 'true' })) });
             if (!res.ok) throw new Error(`Cloudinary ${res.status}`);
