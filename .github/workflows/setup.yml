@@ -91,6 +91,25 @@ jobs:
           s = open(p).read()
           add = ''.join(f'    <uses-permission android:name="android.permission.{n}" />\n' for n in names)
           open(p, 'w').write(s.replace('</manifest>', add + '</manifest>'))
+          import re
+          p = 'android/app/src/main/res/values/styles.xml'
+          s = open(p).read()
+          match = re.search(r'(<style\b[^>]*name="AppTheme\.NoActionBarLaunch"[^>]*>)(.*?)(</style>)', s, re.S)
+          if not match:
+              raise SystemExit('Capacitor launch theme not found')
+          body, count = re.subn(
+              r'<item name="android:background">@drawable/splash</item>',
+              '''<item name="android:background">@drawable/csm_splash_background</item>
+                  <item name="windowSplashScreenBackground">@color/splash_background</item>
+                  <item name="windowSplashScreenAnimatedIcon">@mipmap/ic_launcher_foreground</item>
+                  <item name="windowSplashScreenIconBackgroundColor">@color/splash_icon_background</item>
+                  <item name="windowSplashScreenAnimationDuration">700</item>
+                  <item name="postSplashScreenTheme">@style/AppTheme.NoActionBar</item>''',
+              match.group(2), count=1)
+          if count != 1:
+              raise SystemExit('Capacitor launch splash resource changed unexpectedly')
+          s = s[:match.start(2)] + body + s[match.end(2):]
+          open(p, 'w').write(s)
           PY
           # video processing: Android-এর নিজস্ব encoder, Media3 Transformer দিয়ে (ffmpeg নেই)
           echo "$KEYSTORE_BASE64" | base64 -d > android/app/release.p12
