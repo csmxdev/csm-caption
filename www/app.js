@@ -47,14 +47,22 @@ $('closePanel').innerHTML = icon('close');
 let toastTimer;
 function toast(t) { $('toast').textContent = t; $('toast').hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => ($('toast').hidden = true), 3500); }
 
-/* ---------- server ---------- */
+/* ---------- server: এখন শুধু caption (Whisper) এর জন্য ব্যবহার হয় ---------- */
 const apiBase = () => (store.get('api') || window.API_URL || '').replace(/\/$/, '');
 async function call(path, body = {}, key = store.get('key'), base = apiBase()) {
-  const get = path === 'words' || path === 'status';
-  const r = await fetch(`${base}/api/${path}${get ? '?' + new URLSearchParams(body) : ''}`, {
-    method: get ? 'GET' : 'POST',
-    headers: { 'x-app-key': key, 'content-type': 'application/json' },
-    body: get ? undefined : JSON.stringify(body),
+  const r = await fetch(`${base}/api/${path}?${new URLSearchParams(body)}`, {
+    method: 'GET',
+    headers: { 'x-app-key': key },
+  });
+  const data = await r.json().catch(() => ({ error: `Error ${r.status}` }));
+  if (data.error) throw new Error(data.error);
+  return data;
+}
+async function transcribeChunk(blob, lang) {
+  const r = await fetch(`${apiBase()}/api/transcribe`, {
+    method: 'POST',
+    headers: { 'x-app-key': store.get('key'), 'x-lang': lang, 'content-type': 'application/octet-stream' },
+    body: blob,
   });
   const data = await r.json().catch(() => ({ error: `Error ${r.status}` }));
   if (data.error) throw new Error(data.error);
@@ -124,7 +132,7 @@ async function startProject(it) {
   $('pickMsg').textContent = 'খোলা হচ্ছে…';
   try {
     const { path } = await Media.open({ uri: it.uri, slot: 'video' });
-    P = { job: newId(), path, src: Cap.convertFileSrc(path), thumb: it.thumb, duration: it.duration, lines: [], edit: { ...DEFAULT_EDIT, end: it.duration }, uploaded: false, rids: [], assets: [], fontId: null, sel: -1 };
+    P = { job: newId(), path, src: Cap.convertFileSrc(path), thumb: it.thumb, duration: it.duration, lines: [], edit: { ...DEFAULT_EDIT, end: it.duration }, hasAudio: true, fontId: null, sel: -1 };
     style.font = DEFAULT_STYLE.font;
     vid.src = P.src;
     $('logo').hidden = true; $('film').replaceChildren();
@@ -151,7 +159,8 @@ vid.onloadedmetadata = async () => {
   fit(); drawTimeline();
   const job = P.job, count = clamp(Math.ceil(P.duration), 6, 30);
   try {
-    const { frames } = await Media.frames({ path: P.path, count });
+    const { frames, hasAudio } = await Media.frames({ path: P.path, count });
+    P.hasAudio = hasAudio;
     if (P.job === job) $('film').replaceChildren(...frames.map((f) => { const i = el('i'); i.style.backgroundImage = `url(${f})`; return i; }));
   } catch {}
 };
@@ -215,7 +224,7 @@ function block(line, i) {
 
 /* ---------- caption preview ও drag ---------- */
 function applyLook() {
-  vid.style.filter = FILTERS[P.edit.filter][1];
+  vid.style.filter = PREVIEW_FILTERS[P.edit.filter][1];
   vid.playbackRate = vid.defaultPlaybackRate = P.edit.speed;
   vid.volume = Math.min(P.edit.volume, 1);
   store.set('style', JSON.stringify(style));
@@ -273,7 +282,8 @@ draggable($('logo'), (x, y) => { Object.assign(P.edit.logo, { x, y }); Object.as
 
 /* ---------- tools ---------- */
 const TEMPLATES = { karaoke: 'Karaoke', pop: 'Word Pop', box: 'Glow Box', neon: 'Neon', reveal: 'Reveal', minimal: 'Minimal' };
-const FILTERS = { // [নাম, preview CSS]
+// প্রিভিউ-এর জন্য CSS filter; ffmpeg render-এর filter আলাদা (FFMPEG_FILTERS, নিচে)
+const PREVIEW_FILTERS = {
   none: ['Original', 'none'], bright: ['Bright', 'brightness(1.12)'], vivid: ['Vivid', 'saturate(1.4) contrast(1.08)'],
   warm: ['Warm', 'sepia(.25) saturate(1.2)'], cinema: ['Cinema', 'contrast(1.15) saturate(.85) brightness(.96)'], bw: ['B&W', 'grayscale(1)'],
 };
@@ -344,7 +354,7 @@ const PANELS = {
     slider('আওয়াজ', P.edit.volume, 0, 2, 0.1, (v) => (P.edit.volume = v)),
   ],
   crop: () => [chips({ original: 'Original', '9:16': '9:16 Reels', '1:1': '1:1', '4:5': '4:5', '16:9': '16:9' }, P.edit.ratio, (v) => { P.edit.ratio = v; fit(); })],
-  filter: () => [chips(Object.fromEntries(Object.entries(FILTERS).map(([k, v]) => [k, v[0]])), P.edit.filter, (v) => (P.edit.filter = v))],
+  filter: () => [chips(Object.fromEntries(Object.entries(PREVIEW_FILTERS).map(([k, v]) => [k, v[0]])), P.edit.filter, (v) => (P.edit.filter = v))],
   logo: () => [
     el('button', { className: 'ghost', textContent: 'ছবি বাছুন (logo / sticker)', onclick: () => openPicker('image', pickLogo) }),
     ...(P.edit.logo ? [slider('সাইজ', P.edit.logo.size, 8, 70, 1, (v) => (P.edit.logo.size = v)),
@@ -367,8 +377,8 @@ for (const [key, [label, ic]] of Object.entries(TOOLS)) {
   b.dataset.tool = key; b.innerHTML = icon(ic) + label; $('tools').append(b);
 }
 
-/* ---------- upload ও progress ---------- */
-let task = null; // { cancelled, xhr }
+/* ---------- progress UI ও job wrapper ---------- */
+let task = null; // { cancelled, xhr?, ffmpegId? }
 function progress(text, pct) {
   $('progress').hidden = false;
   $('ringbox').classList.toggle('spin', pct == null);
@@ -376,7 +386,14 @@ function progress(text, pct) {
   $('pct').textContent = pct == null ? '' : Math.round(pct) + '%';
   $('stage_text').textContent = text;
 }
-$('cancel').onclick = () => { if (task) { task.cancelled = true; task.xhr?.abort(); } task = null; $('progress').hidden = true; };
+$('cancel').onclick = () => {
+  if (task) {
+    task.cancelled = true;
+    task.xhr?.abort();
+    if (task.ffmpegId && Media) Media.cancel({ id: task.ffmpegId }).catch(() => {});
+  }
+  task = null; $('progress').hidden = true;
+};
 async function job(fn) {
   if (task) return;
   const me = (task = { cancelled: false });
@@ -385,68 +402,71 @@ async function job(fn) {
   try { await fn(me, check); } catch (e) { if (!me.cancelled) toast('❌ ' + e.message); }
   if (task === me) { task = null; $('progress').hidden = true; }
 }
-function upload(me, sign, blob, label) {
+
+/* ---------- AI Caption: ভিডিও থেকে locally অডিও বের করে, শুধু অডিও chunk সার্ভারে পাঠায় ---------- */
+async function chunkDuration(path) {
   return new Promise((ok, fail) => {
-    const xhr = (me.xhr = new XMLHttpRequest()), fd = new FormData();
-    for (const k in sign.fields) fd.append(k, sign.fields[k]);
-    fd.append('file', blob);
-    xhr.open('POST', sign.url);
-    xhr.upload.onprogress = (e) => e.lengthComputable && progress(label, (e.loaded / e.total) * 100);
-    xhr.onload = () => (xhr.status < 300 ? ok() : fail(new Error('আপলোড ব্যর্থ (' + xhr.status + ')')));
-    xhr.onerror = () => fail(new Error('আপলোড ব্যর্থ, ইন্টারনেট দেখুন'));
-    xhr.onabort = () => fail(new Error('cancel'));
-    xhr.send(fd);
+    const a = new Audio();
+    a.onloadedmetadata = () => ok(a.duration || 0);
+    a.onerror = () => fail(new Error('অডিও পড়া যায়নি'));
+    a.src = Cap.convertFileSrc(path);
   });
 }
-async function ensureVideo(me, check) {
-  if (P.uploaded) return;
-  progress('ভিডিও আপলোড হচ্ছে', 0);
-  const blob = check(await (await fetch(P.src)).blob());
-  await upload(me, check(await call('sign', { job: P.job })), blob, 'ভিডিও আপলোড হচ্ছে');
-  P.uploaded = true;
-}
-async function poll(check, path, body, label) {
-  const start = Date.now();
-  while (Date.now() - start < 25 * 60000) {
-    progress(`${label} · ${clock((Date.now() - start) / 1000)}`, null);
-    await new Promise((ok) => setTimeout(ok, 4000));
-    check();
-    const d = check(await call(path, body));
-    if (!d.pending) return d;
-  }
-  throw new Error('সময় শেষ, GitHub Actions log দেখুন');
+async function extractAudioChunks(me, check) {
+  const { path: dir } = check(await Media.ensureDir({ name: `audio-${P.job}` }));
+  progress('অডিও বের করা হচ্ছে (locally)', null);
+  me.ffmpegId = newId();
+  const r = check(await Media.ffmpeg({
+    id: me.ffmpegId,
+    args: [
+      '-y', '-i', P.path.replace('file://', ''),
+      '-vn', '-ac', '1', '-ar', '16000', '-b:a', '64k',
+      '-f', 'segment', '-segment_time', '30',
+      dir.replace('file://', '') + '/a%03d.mp3',
+    ],
+  }));
+  me.ffmpegId = null;
+  if (!r.ok) throw new Error('অডিও বের করা যায়নি');
+  const { items } = check(await Media.listDir({ path: dir }));
+  if (!items.length) throw new Error('এই ভিডিওতে অডিও পাওয়া যায়নি');
+  return items;
 }
 function autoCaption() {
+  if (!P.hasAudio) return toast('এই ভিডিওতে কোনো অডিও ট্র্যাক নেই');
   if (P.lines.length && !confirm('আগের caption মুছে নতুন বানাবে?')) return;
   job(async (me, check) => {
-    await ensureVideo(me, check);
-    // একই job-এ আবার চালালে পুরনো words.json ফেরত আসে, তাই নতুন job
-    if (P.transcribed) { P.job = newId(); P.uploaded = false; P.fontSent = P.logoSent = null; await ensureVideo(me, check); }
-    progress('AI-তে পাঠানো হচ্ছে', null);
-    check(await call('transcribe', { job: P.job, lang: $('lang').value }));
-    P.transcribed = true;
-    const d = await poll(check, 'words', { job: P.job }, 'Caption তৈরি হচ্ছে');
-    P.lines = [d.words];
+    const chunks = check(await extractAudioChunks(me, check));
+    const lang = $('lang').value;
+    const words = [];
+    let elapsed = 0;
+    for (let i = 0; i < chunks.length; i++) {
+      check();
+      progress(`Caption তৈরি হচ্ছে (${i + 1}/${chunks.length})`, (i / chunks.length) * 100);
+      const dur = await chunkDuration(chunks[i]);
+      const blob = check(await (await fetch(Cap.convertFileSrc(chunks[i]))).blob());
+      const d = check(await transcribeChunk(blob, lang));
+      for (const w of d.words || []) words.push({ w: w.w, s: +(w.s + elapsed).toFixed(2), e: +(w.e + elapsed).toFixed(2) });
+      elapsed += dur;
+    }
+    if (!words.length) throw new Error('কোনো কথা পাওয়া যায়নি');
+    P.lines = [words];
     regroup(); openPanel('text');
   });
 }
-async function asset(me, check, blob, label, ext) {
-  const id = newId();
-  await upload(me, check(await call('sign', { job: P.job, asset: id, ext })), blob, label);
-  P.assets.push({ job: P.job, id });
-  return id;
-}
+
+/* ---------- font ফাইল (preview + পরে render-এ ব্যবহারের জন্য) ---------- */
 $('fontInput').onchange = async () => {
   const file = $('fontInput').files[0];
   $('fontInput').value = '';
   if (!file) return;
   if (!/\.(ttf|otf)$/i.test(file.name) || file.size > 10e6) return toast('১০MB-এর ছোট .ttf বা .otf দিন');
   try {
-    const face = new FontFace('CsmCustom', await file.arrayBuffer());
+    const buf = await file.arrayBuffer();
+    const face = new FontFace('CsmCustom', buf);
     await face.load();
     for (const f of document.fonts) if (f.family === 'CsmCustom') document.fonts.delete(f);
     document.fonts.add(face);
-    Object.assign(P, { fontFile: file, fontId: newId(), fontName: file.name.replace(/\.\w+$/, ''), fontSent: null });
+    Object.assign(P, { fontFile: file, fontId: newId(), fontName: file.name.replace(/\.\w+$/, '') });
     style.font = 'CsmCustom'; applyLook(); openPanel('font');
   } catch { toast('Font ফাইলটা পড়া যায়নি'); }
 };
@@ -456,31 +476,211 @@ async function pickLogo(it) {
     const img = new Image();
     img.src = Cap.convertFileSrc(path);
     await img.decode();
-    // ছোট PNG বানাই, আপলোড দ্রুত হবে
+    // ছোট PNG বানাই, render দ্রুত হবে
     const k = Math.min(1, 720 / Math.max(img.width, img.height));
     const c = el('canvas', { width: img.width * k, height: img.height * k });
     c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
     P.logoBlob = await new Promise((ok) => c.toBlob(ok, 'image/png'));
-    P.logoSent = null;
     $('logo').src = c.toDataURL();
     P.edit.logo = { x: 0.82, y: 0.12, size: 24 };
     history.back(); setTimeout(() => { applyLook(); openPanel('logo'); }, 80);
   } catch (e) { toast('❌ ' + e.message); }
 }
 
+/* ---------- local render (export): ffmpeg দিয়ে caption burn, সব ফোনেই হয়, সার্ভার লাগে না ---------- */
+async function blobToBase64(blob) {
+  return new Promise((ok, fail) => {
+    const r = new FileReader();
+    r.onload = () => ok(String(r.result).split(',')[1] || '');
+    r.onerror = fail;
+    r.readAsDataURL(blob);
+  });
+}
+
+/** TTF/OTF-এর 'head'/'OS2'/'name' table পড়ে family name ও ascent+descent-ratio বের করে (python fontTools-এর সমতুল্য) */
+function readFontInfo(buf) {
+  try {
+    const dv = new DataView(buf);
+    const numTables = dv.getUint16(4);
+    const tables = {};
+    for (let i = 0; i < numTables; i++) {
+      const rec = 12 + i * 16;
+      const tag = String.fromCharCode(dv.getUint8(rec), dv.getUint8(rec + 1), dv.getUint8(rec + 2), dv.getUint8(rec + 3));
+      tables[tag] = { offset: dv.getUint32(rec + 8), length: dv.getUint32(rec + 12) };
+    }
+    const head = tables['head'], os2 = tables['OS/2'], name = tables['name'];
+    const unitsPerEm = head ? dv.getUint16(head.offset + 18) : 1000;
+    let k = 1.3;
+    if (os2 && os2.length >= 78 && unitsPerEm > 0) {
+      const asc = dv.getUint16(os2.offset + 74), desc = dv.getUint16(os2.offset + 76);
+      if (asc + desc > 0) k = (asc + desc) / unitsPerEm;
+    }
+    let family = 'CsmCustom';
+    if (name) {
+      const count = dv.getUint16(name.offset + 2);
+      const strOff = dv.getUint16(name.offset + 4);
+      let best = null;
+      for (let i = 0; i < count; i++) {
+        const r = name.offset + 6 + i * 12;
+        const platformID = dv.getUint16(r), nameID = dv.getUint16(r + 6), len = dv.getUint16(r + 8), off = dv.getUint16(r + 10);
+        if (nameID === 1 || nameID === 16) {
+          const start = name.offset + strOff + off;
+          let s = '';
+          if (platformID === 1) { for (let j = 0; j < len; j++) s += String.fromCharCode(dv.getUint8(start + j)); }
+          else { for (let j = 0; j + 1 < len; j += 2) s += String.fromCharCode(dv.getUint16(start + j)); }
+          if (s && (nameID === 16 || !best)) best = s;
+        }
+      }
+      if (best) family = best;
+    }
+    return { family, k };
+  } catch {
+    return { family: 'CsmCustom', k: 1.3 };
+  }
+}
+
+const assColor = (hexv) => { let h = String(hexv || '').replace('#', ''); if (h.length !== 6 || /[^0-9a-fA-F]/.test(h)) h = 'FFFFFF'; return `&H${h.slice(4, 6)}${h.slice(2, 4)}${h.slice(0, 2)}&`; };
+const assTs = (t) => { const cs = Math.round(Math.max(t, 0) * 100), pad = (n) => String(n).padStart(2, '0'); return `${Math.floor(cs / 360000)}:${pad(Math.floor(cs / 6000) % 60)}:${pad(Math.floor(cs / 100) % 60)}.${pad(cs % 100)}`; };
+const assClean = (t) => String(t).replace(/[{}\\]/g, '').trim().split(/\s+/).filter(Boolean).join(' ');
+const assNum = (v, lo, hi, def_) => { const f = parseFloat(v); return Number.isNaN(f) ? def_ : clamp(f, lo, hi); };
+
+/** job.py-এর build_ass()-এর সরাসরি JS port */
+function buildAss(st, lines, w, h, font, k, bold) {
+  const px = Math.min(w, h) * assNum(st.size, 3, 18, 8) / 100;
+  const size = Math.round(px * k);
+  const main = assColor(st.color || '#FFFFFF'), hi = assColor(st.highlight || '#FFE000');
+  const pos = `\\an5\\pos(${Math.round(w * assNum(st.x, 0, 1, 0.5))},${Math.round(h * assNum(st.y, 0, 1, 0.82))})`;
+  let out = `[Script Info]\nScriptType: v4.00+\nPlayResX: ${w}\nPlayResY: ${h}\nWrapStyle: 0\n\n[V4+ Styles]\n` +
+    `Format: Name, Fontname, Fontsize, PrimaryColour, OutlineColour, BackColour, Bold, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n` +
+    `Style: C,${font},${size},${main},&H000000&,&H80000000&,${bold},1,${Math.max(2, Math.floor(px / 14))},1,5,${Math.floor(w / 20)},${Math.floor(w / 20)},0,1\n\n` +
+    `[Events]\nFormat: Layer, Start, End, Style, Text\n`;
+  const tpl = st.template || 'karaoke';
+  for (const line of lines) {
+    const ws = line.filter((x) => assClean(x.w));
+    if (!ws.length) continue;
+    if (tpl === 'minimal') {
+      out += `Dialogue: 0,${assTs(ws[0].s)},${assTs(ws[ws.length - 1].e)},C,{${pos}\\fad(120,120)}${ws.map((x) => assClean(x.w)).join(' ')}\n`;
+      continue;
+    }
+    for (let i = 0; i < ws.length; i++) {
+      const cur = ws[i];
+      const end = i + 1 < ws.length ? ws[i + 1].s : cur.e;
+      let text;
+      if (tpl === 'pop') {
+        text = `{\\c${hi}\\fscx70\\fscy70\\t(0,120,\\fscx115\\fscy115)}${assClean(cur.w)}`;
+      } else {
+        const subset = tpl === 'reveal' ? ws.slice(0, i + 1) : ws;
+        const parts = subset.map((x, j) => {
+          let t = assClean(x.w);
+          if (j === i) {
+            let tag;
+            if (tpl === 'box') tag = `\\3c${hi}\\c&H000000&\\bord${Math.max(4, Math.floor(px * 0.16))}\\shad0`;
+            else if (tpl === 'neon') tag = `\\3c${hi}\\bord${Math.max(3, Math.floor(px * 0.12))}\\blur${Math.max(3, Math.floor(px * 0.1))}`;
+            else tag = `\\c${hi}`;
+            t = `{${tag}}${t}{\\r}`;
+          }
+          return t;
+        });
+        text = parts.join(' ');
+      }
+      out += `Dialogue: 0,${assTs(cur.s)},${assTs(end)},C,{${pos}}${text}\n`;
+    }
+  }
+  return out;
+}
+
+const RATIOS = { '9:16': 9 / 16, '1:1': 1, '4:5': 4 / 5, '16:9': 16 / 9 };
+const FFMPEG_FILTERS = {
+  bright: 'eq=brightness=0.06', vivid: 'eq=saturation=1.4:contrast=1.08',
+  warm: 'colorbalance=rs=0.1:gs=0.02:bs=-0.1:rm=0.08:bm=-0.08',
+  cinema: 'eq=contrast=1.15:saturation=0.85:brightness=-0.02', bw: 'hue=s=0',
+};
+function targetSize(iw, ih, ratioKey) {
+  let w = iw || 720, h = ih || 1280;
+  if (RATIOS[ratioKey]) { const r = RATIOS[ratioKey]; w = Math.min(iw, ih * r); h = Math.min(ih, iw / r); }
+  const k = Math.min(1, 1280 / Math.max(w, h));
+  w = Math.max(2, Math.round((w * k) / 2) * 2);
+  h = Math.max(2, Math.round((h * k) / 2) * 2);
+  return [w, h];
+}
+const escAss = (p) => p.replace(/\\/g, '\\\\').replace(/:/g, '\\:');
+
+function buildRenderArgs({ src, w, h, edit, hasAudio, assPath, fontsDir, logoPath, dst }) {
+  const pre = [];
+  if (RATIOS[edit.ratio]) { const r = RATIOS[edit.ratio]; pre.push(`crop=w='min(iw,ih*${r})':h='min(ih,iw/${r})'`); }
+  pre.push(`scale=${w}:${h}:force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1`);
+  if (FFMPEG_FILTERS[edit.filter]) pre.push(FFMPEG_FILTERS[edit.filter]);
+  pre.push(`ass=${escAss(assPath)}:fontsdir=${escAss(fontsDir)}`);
+
+  const total = P.duration;
+  let start = assNum(edit.start, 0, total, 0), end = assNum(edit.end, 0, total, total);
+  if (end - start < 0.5) { start = 0; end = total; }
+  const speed = assNum(edit.speed, 0.5, 2, 1);
+  const cut = `trim=start=${start.toFixed(2)}:end=${end.toFixed(2)},setpts=(PTS-STARTPTS)/${speed},format=yuv420p`;
+
+  let graph = `[0:v]${pre.join(',')}[v0];`;
+  const inputs = ['-i', src];
+  if (logoPath && edit.logo) {
+    inputs.push('-i', logoPath);
+    const lw = Math.max(2, Math.round((w * assNum(edit.logo.size, 5, 90, 24)) / 100));
+    const x = assNum(edit.logo.x, 0, 1, 0.8), y = assNum(edit.logo.y, 0, 1, 0.1);
+    graph += `[1:v]scale=${lw}:-1[lg];[v0][lg]overlay=x=${Math.round(w * x)}-w/2:y=${Math.round(h * y)}-h/2[v1];[v1]${cut}[v]`;
+  } else {
+    graph += `[v0]${cut}[v]`;
+  }
+  const maps = ['-map', '[v]'];
+  if (hasAudio) {
+    const vol = assNum(edit.volume, 0, 2, 1);
+    graph += `;[0:a]atrim=start=${start.toFixed(2)}:end=${end.toFixed(2)},asetpts=PTS-STARTPTS,atempo=${speed},volume=${vol}[a]`;
+    maps.push('-map', '[a]', '-c:a', 'aac', '-b:a', '128k');
+  }
+  return ['-y', ...inputs, '-filter_complex', graph, ...maps, '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-movflags', '+faststart', dst];
+}
+
+async function getFontForRender() {
+  if (style.font === 'CsmCustom' && P.fontFile) {
+    const b64 = await blobToBase64(P.fontFile);
+    const w = await Media.writeBytes({ dir: `font-${P.job}`, name: 'custom.ttf', base64: b64 });
+    const buf = await P.fontFile.arrayBuffer();
+    return { path: w.path, buf };
+  }
+  const a = await Media.ensureAsset({ name: 'fonts/NotoSansBengali-Bold.ttf' });
+  const buf = await (await fetch(Cap.convertFileSrc(a.path))).arrayBuffer();
+  return { path: a.path, buf };
+}
+
 $('export').onclick = () => job(async (me, check) => {
-  await ensureVideo(me, check);
-  // প্রতিটা job-এর জন্য asset আলাদা করে পাঠাতে হয়
-  let fontAsset = null, logoAsset = null;
-  if (style.font === 'CsmCustom') fontAsset = P.fontSent ||= await asset(me, check, P.fontFile, 'Font আপলোড হচ্ছে', 'ttf');
-  if (P.edit.logo) logoAsset = P.logoSent ||= await asset(me, check, P.logoBlob, 'Logo আপলোড হচ্ছে', 'png');
-  const rid = newId();
-  P.rids.push({ job: P.job, id: rid });
-  progress('Render শুরু হচ্ছে', null);
-  const conf = { style: { ...style, fontAsset }, lines: P.lines, edit: { ...P.edit, logo: P.edit.logo && { ...P.edit.logo, asset: logoAsset } } };
-  check(await call('render', { job: P.job, rid, conf }));
-  const d = await poll(check, 'status', { job: P.job, rid }, 'Render হচ্ছে');
-  P.url = d.url;
+  progress('প্রস্তুত হচ্ছে', null);
+  const iw = vid.videoWidth, ih = vid.videoHeight;
+  const [w, h] = targetSize(iw, ih, P.edit.ratio);
+
+  const font = check(await getFontForRender());
+  const { family, k } = readFontInfo(font.buf);
+  const bold = style.font === 'CsmCustom' ? 0 : -1;
+  const assText = buildAss(style, P.lines, w, h, family, k, bold);
+  const assW = check(await Media.writeText({ dir: `render-${P.job}`, name: 'sub.ass', text: assText }));
+  const fontsDir = font.path.replace(/\/[^/]+$/, '').replace('file://', '');
+
+  let logoPath = null;
+  if (P.edit.logo && P.logoBlob) {
+    const b64 = await blobToBase64(P.logoBlob);
+    const lw = check(await Media.writeBytes({ dir: `render-${P.job}`, name: 'logo.png', base64: b64 }));
+    logoPath = lw.path.replace('file://', '');
+  }
+  const outW = check(await Media.ensurePath({ dir: `render-${P.job}`, name: 'out.mp4' }));
+
+  const args = buildRenderArgs({
+    src: P.path.replace('file://', ''), w, h, edit: P.edit, hasAudio: P.hasAudio,
+    assPath: assW.path.replace('file://', ''), fontsDir, logoPath, dst: outW.path.replace('file://', ''),
+  });
+  const totalMs = Math.max(500, ((P.edit.end - P.edit.start) / P.edit.speed) * 1000 || P.duration * 1000);
+  progress('Render হচ্ছে', 0);
+  me.ffmpegId = newId();
+  const r = check(await Media.ffmpeg({ id: me.ffmpegId, args, totalMs }));
+  me.ffmpegId = null;
+  if (!r.ok) throw new Error('Render ব্যর্থ হয়েছে, আবার চেষ্টা করুন');
+
+  P.url = outW.path;
   $('doneThumb').src = P.thumb; $('save').disabled = false;
   show('done');
 });
@@ -495,16 +695,9 @@ $('save').onclick = async () => {
   } catch (e) { toast('❌ ' + e.message); $('save').disabled = false; }
   sub.remove(); $('progress').hidden = true; $('cancel').hidden = false;
 };
-$('wipe').onclick = async () => {
-  $('wipe').disabled = true;
-  try {
-    const jobs = new Set([P.job, ...[...P.rids, ...P.assets].map((x) => x.job)]);
-    for (const j of jobs) await call('delete', { job: j, rids: P.rids.filter((x) => x.job === j).map((x) => x.id), assets: P.assets.filter((x) => x.job === j).map((x) => x.id) });
-    P.uploaded = P.transcribed = false; P.job = newId(); P.fontSent = P.logoSent = null; P.rids = []; P.assets = [];
-    toast('মুছে ফেলা হয়েছে ✅');
-  } catch (e) { toast('❌ ' + e.message); }
-  $('wipe').disabled = false;
-};
+
+/* ffmpeg (audio extract / render) দুটোরই progress % এখান থেকে আসে */
+Media?.addListener('ffmpegProgress', (e) => { if (task) progress($('stage_text').textContent, e.percent); });
 
 /* ---------- শুরু ---------- */
 history.replaceState({ name: 'lock' }, '');
