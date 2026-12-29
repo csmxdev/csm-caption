@@ -51,7 +51,7 @@ function toast(t) { $('toast').textContent = t; $('toast').hidden = false; clear
 
 /* ---------- Google sign in (Firebase) ---------- */
 const GoogleAuth = window.Capacitor?.registerPlugin?.('GoogleAuth') || window.Capacitor?.Plugins?.GoogleAuth;
-const apiBase = () => (window.API_URL || '').replace(/\/$/, '');
+const apiUrls = () => (window.API_URLS || window.API_URL || '').split(',').map((s) => s.trim().replace(/\/$/, '')).filter(Boolean);
 let session = null;
 try { session = JSON.parse(store.get('session') || 'null'); } catch {}
 function setSession(s) { session = s; store.set('session', s ? JSON.stringify(s) : ''); $('account').textContent = s?.email || ''; }
@@ -76,16 +76,29 @@ async function token() {
   return session.token;
 }
 async function transcribeChunk(blob, lang) {
-  const r = await fetch(`${apiBase()}/api/transcribe`, {
-    method: 'POST', signal: AbortSignal.timeout(130000),
-    headers: { authorization: `Bearer ${await token()}`, 'x-lang': lang, 'x-engine': store.get('engine') || 'auto', 'content-type': 'application/octet-stream' },
-    body: blob,
-  }).catch((e) => { throw new Error(e.name === 'TimeoutError' ? '১৩০ সেকেন্ডে server থেকে উত্তর আসেনি' : 'Server-এ পৌঁছানো যায়নি: ' + e.message); });
-  const data = await r.json().catch(() => ({ error: `Error ${r.status}` }));
-  dlog(`Server ${r.status}, engine: ${data.engine || '-'}, শব্দ: ${data.words?.length ?? 0}`);
-  (data.log || []).forEach(dlog);
-  if (data.error) throw new Error(data.error);
-  return data;
+  const urls = apiUrls();
+  if (!urls.length) throw new Error('Server ঠিকানা পাওয়া যায়নি');
+  let lastErr;
+  for (const base of urls) {
+    try {
+      const r = await fetch(`${base}/api/transcribe`, {
+        method: 'POST', signal: AbortSignal.timeout(130000),
+        headers: { authorization: `Bearer ${await token()}`, 'x-lang': lang, 'x-engine': store.get('engine') || 'auto', 'content-type': 'application/octet-stream' },
+        body: blob,
+      }).catch((e) => { throw new Error(e.name === 'TimeoutError' ? '১৩০ সেকেন্ডে server থেকে উত্তর আসেনি' : 'Server-এ পৌঁছানো যায়নি: ' + e.message); });
+      const data = await r.json().catch(() => ({ error: `Error ${r.status}` }));
+      dlog(`Server ${r.status}, engine: ${data.engine || '-'}, শব্দ: ${data.words?.length ?? 0}`);
+      (data.log || []).forEach(dlog);
+      if (data.error) {
+        if (r.status === 429 || r.status >= 500) { lastErr = new Error(data.error); continue; } // এই worker ব্যস্ত/ডাউন, পরেরটা try করা হবে
+        throw new Error(data.error); // credit শেষ ইত্যাদি user-error হলে worker বদলে লাভ নেই
+      }
+      return data;
+    } catch (e) {
+      lastErr = e;
+    }
+  }
+  throw lastErr;
 }
 
 /* ---------- lock ও settings ---------- */
