@@ -12,7 +12,7 @@ jobs:
       WATERMARK_PIN: ${{ secrets.WATERMARK_PIN }}
       DB_URL: ${{ secrets.FIREBASE_DB_URL }}
       DB_SECRET: ${{ secrets.FIREBASE_DB_SECRET }}
-      GEMINI_KEY: ${{ secrets.GEMINI_API_KEY }}
+      GEMINI_KEYS: ${{ secrets.GEMINI_API_KEYS }}
       CL_CLOUD: ${{ secrets.CLOUDINARY_CLOUD }}
       CL_KEY: ${{ secrets.CLOUDINARY_KEY }}
       CL_SECRET: ${{ secrets.CLOUDINARY_SECRET }}
@@ -53,7 +53,7 @@ jobs:
           npx --yes wrangler@4 deploy --var "FIREBASE_PROJECT_ID:$FIREBASE_PROJECT_ID" --var "DB_URL:$DB_URL" 2>&1 | tee deploy.log
           printf %s "$WATERMARK_PIN" | npx --yes wrangler@4 secret put WM_PIN
           printf %s "$DB_SECRET" | npx --yes wrangler@4 secret put DB_SECRET
-          for n in CL_CLOUD CL_KEY CL_SECRET GEMINI_KEY; do printf %s "${!n}" | npx --yes wrangler@4 secret put $n; done
+          for n in CL_CLOUD CL_KEY CL_SECRET GEMINI_KEYS; do printf %s "${!n}" | npx --yes wrangler@4 secret put $n; done
           URL=$(grep -oE 'https://[a-zA-Z0-9.-]+\.workers\.dev' deploy.log | head -1)
           if [ -z "$URL" ]; then echo "::error::workers.dev URL পাওয়া যায়নি"; exit 1; fi
           echo "window.API_URL='$URL';window.FIREBASE_KEY='$FIREBASE_KEY';window.GOOGLE_CLIENT_ID='$GOOGLE_CLIENT_ID';" > ../www/config.js
