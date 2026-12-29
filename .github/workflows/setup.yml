@@ -39,39 +39,25 @@ jobs:
           cp native/*.java android/app/src/main/java/bd/bro/mohasin/caption/
           python3 - <<'PY'
           p = 'android/app/src/main/AndroidManifest.xml'
-          names = ['READ_MEDIA_VIDEO', 'READ_MEDIA_IMAGES', 'READ_MEDIA_VISUAL_USER_SELECTED', 'READ_EXTERNAL_STORAGE', 'WRITE_EXTERNAL_STORAGE']
+          names = ['READ_MEDIA_VIDEO', 'READ_MEDIA_IMAGES', 'READ_MEDIA_VISUAL_USER_SELECTED', 'READ_EXTERNAL_STORAGE', 'WRITE_EXTERNAL_STORAGE', 'RECORD_AUDIO', 'MODIFY_AUDIO_SETTINGS']
           s = open(p).read()
           add = ''.join(f'    <uses-permission android:name="android.permission.{n}" />\n' for n in names)
           open(p, 'w').write(s.replace('</manifest>', add + '</manifest>'))
           PY
-          # ---- Local video processing (audio বের করা + caption burn): ffmpeg bundle ----
-          # আসল FFmpegKit retired (2025), তাই actively-maintained Maven Central fork ব্যবহার করা হচ্ছে।
-          # Gradle build যদি এই coordinate resolve করতে ব্যর্থ হয়, তাহলে ffmpeg-kit-এর কোনো বিকল্প
-          # prebuilt AAR দিয়ে এই একটা লাইন বদলালেই হবে (বাকি কোড অপরিবর্তিত থাকবে)।
+          # video processing: Android-এর নিজস্ব encoder, Media3 Transformer দিয়ে (ffmpeg নেই)
           cat >> android/app/build.gradle <<'GRADLE'
           dependencies {
-              implementation 'com.moizhassan.ffmpeg:ffmpeg-kit-16kb:6.1.1'
+              implementation 'androidx.media3:media3-transformer:1.5.1'
+              implementation 'androidx.media3:media3-effect:1.5.1'
+              implementation 'androidx.media3:media3-common:1.5.1'
           }
           android {
-              packagingOptions {
-                  pickFirst 'lib/*/libc++_shared.so'
-                  // .so ফাইল APK-এর ভেতরে compress করে রাখা
-                  jniLibs { useLegacyPackaging = true }
-              }
-              // শুধু 64-bit ARM ফোনের library রাখা
-              defaultConfig { ndk { abiFilters 'arm64-v8a' } }
               buildTypes { release { signingConfig signingConfigs.debug } }
           }
           GRADLE
-          # Bengali subtitle burn-এর জন্য default font APK-এর ভেতরেই bundled থাকবে
-          sudo apt-get update && sudo apt-get install -y fonts-noto-core
-          mkdir -p android/app/src/main/assets/fonts
-          cp /usr/share/fonts/truetype/noto/NotoSansBengali-Bold.ttf android/app/src/main/assets/fonts/
           npx cap sync android
           cd android && chmod +x gradlew && ./gradlew assembleRelease
-          # সাইজ কোথায় যাচ্ছে তা log-এ দেখা
           ls -lh app/build/outputs/apk/release/
-          unzip -lv app/build/outputs/apk/release/app-release.apk | sort -k3 -n -r | head -15
       - uses: actions/upload-artifact@v4
         with:
           name: CSM-Caption-apk
