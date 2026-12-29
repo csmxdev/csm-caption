@@ -338,7 +338,7 @@ async function templatesApi(env, uid, req) {
   }
   let limited;
   if (publish) {
-    limited = await templateRateLimit(env.TEMPLATE_PUBLISH_LIMIT, uid, 'প্রতি ঘণ্টায় ৩টির বেশি template publish করা যাবে না');
+    limited = await templateRateLimit(env.TEMPLATE_PUBLISH_LIMIT, uid, 'প্রতি মিনিটে ৩টির বেশি template publish করা যাবে না');
     if (limited) return limited;
   }
   if (publish && !community[id] && Object.keys(community).length >= 500) return json({ error: 'Community template gallery এখন পূর্ণ' }, 429);
