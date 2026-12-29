@@ -966,7 +966,7 @@ function renderCaptionStep() {
     || (captionStep === 1 && !captionChoice.engine) || (captionStep === 2 && !captionChoice.server);
 }
 function openCaptionSetup() {
-  captionChoice = { lang: $('lang').value || 'bn', engine: '', server: 0 };
+  captionChoice = { lang: captionChoice.lang || 'bn', engine: '', server: 0 };
   captionStep = 0;
   renderCaptionStep();
   $('captionSetup').hidden = false;
@@ -992,7 +992,6 @@ $('captionNext').onclick = () => {
   const choice = { ...captionChoice };
   closeCaptionSetup();
   if (P.lines.length && !confirm('আগের caption মুছে নতুন বানাবে?')) return;
-  $('lang').value = choice.lang;
   runCaption(choice);
 };
 $('captionSetup').addEventListener('click', (e) => { if (e.target === $('captionSetup')) closeCaptionSetup(); });
