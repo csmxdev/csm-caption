@@ -83,6 +83,39 @@ async function polish(env, words) {
   } catch {} // ঠিক করা না গেলে Whisper-এর লেখাই থাকবে
 }
 
+const GB = 1024 ** 3;
+const sha1 = async (s) => [...new Uint8Array(await crypto.subtle.digest('SHA-1', new TextEncoder().encode(s)))].map((b) => b.toString(16).padStart(2, '0')).join('');
+async function signed(env, public_id) {
+  const timestamp = Math.floor(Date.now() / 1000);
+  return { public_id, timestamp, api_key: env.CL_KEY, signature: await sha1(`public_id=${public_id}&timestamp=${timestamp}${env.CL_SECRET}`) };
+}
+const ids = (uid, job) => ({ video: `csm/${uid}/${job}`, raw: `csm/${uid}/${job}.json` });
+async function destroy(env, uid, job) {
+  for (const [type, id] of Object.entries(ids(uid, job)))
+    await fetch(`https://api.cloudinary.com/v1_1/${env.CL_CLOUD}/${type}/destroy`, { method: 'POST', body: new URLSearchParams(await signed(env, id)) });
+}
+async function backup(env, uid, b) {
+  const items = (await (await db(env, `backups/${uid}`)).json()) || {};
+  const used = Object.entries(items).reduce((n, [k, v]) => n + (k === b.job ? 0 : v.bytes), 0);
+  if (b.op === 'list') return json({ items, used: Object.values(items).reduce((n, v) => n + v.bytes, 0) });
+  if (!/^[a-f0-9]{32}$/.test(b.job || '')) return json({ error: 'ভুল project' }, 400);
+  const full = () => json({ error: '১GB জায়গা শেষ, পুরনো backup মুছুন' }, 400);
+  if (b.op === 'sign') {
+    if (used + b.bytes > GB) return full();
+    const id = ids(uid, b.job);
+    return json({ cloud: env.CL_CLOUD, video: await signed(env, id.video), raw: await signed(env, id.raw) });
+  }
+  if (b.op === 'delete') { await destroy(env, uid, b.job); await db(env, `backups/${uid}/${b.job}`, { method: 'DELETE' }); return json({ ok: true }); }
+  if (b.op !== 'commit') return json({ error: 'not found' }, 404);
+  // আসল সাইজ Cloudinary থেকেই নেওয়া, app-এর কথায় ভরসা নয়
+  const [v, r] = await Promise.all(Object.entries(ids(uid, b.job)).map(async ([type, id]) =>
+    (await fetch(`https://api.cloudinary.com/v1_1/${env.CL_CLOUD}/resources/${type}/upload/${id}`, { headers: { authorization: `Basic ${btoa(`${env.CL_KEY}:${env.CL_SECRET}`)}` } })).json()));
+  if (!v.bytes || !r.bytes) return json({ error: 'Upload পাওয়া যায়নি' }, 400);
+  if (used + v.bytes + r.bytes > GB) { await destroy(env, uid, b.job); return full(); }
+  await db(env, `backups/${uid}/${b.job}`, { method: 'PUT', body: JSON.stringify({ name: String(b.name || '').slice(0, 80), thumb: b.thumb || '', duration: b.duration || 0, at: Date.now(), bytes: v.bytes + r.bytes, video: v.secure_url, data: r.secure_url }) });
+  return json({ ok: true });
+}
+
 export default {
   async fetch(req, env) {
     if (req.method === 'OPTIONS') return new Response(null, { headers: CORS });
@@ -99,6 +132,7 @@ export default {
       }
       const me = await change(env, uid, (x) => x || { email: user.email, credits: FREE, disabled: false });
       if (me.disabled && !admin) return json({ error: 'আপনার account বন্ধ আছে' }, 403);
+      if (u.pathname === '/api/backup' && req.method === 'POST') return await backup(env, uid, await req.json());
       if (u.pathname === '/api/unlock' && req.method === 'POST') {
         // বারবার আন্দাজ ঠেকাতে: প্রতি account মিনিটে ৫ বার
         if (!(await env.PIN_LIMIT.limit({ key: uid })).success) return json({ error: 'অনেকবার চেষ্টা, ১ মিনিট পরে দিন' }, 429);

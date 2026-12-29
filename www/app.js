@@ -156,11 +156,13 @@ function ratio() {
   const r = P?.edit.ratio;
   return r && r !== 'original' ? r.split(':').reduce((a, b) => a / b) : vid.videoWidth / vid.videoHeight || 9 / 16;
 }
+let stageW = 0, stageH = 0, drawn = 0;
 function fit() {
   const box = $('viewport').getBoundingClientRect(), r = ratio();
   if (!box.width) return requestAnimationFrame(() => screen === 'editor' && fit());
   const w = Math.min(box.width, box.height * r);
   $('stage').style.width = w + 'px'; $('stage').style.height = w / r + 'px';
+  stageW = w; stageH = w / r;
 }
 window.onresize = () => screen === 'editor' && fit();
 vid.onloadedmetadata = async () => {
@@ -313,7 +315,9 @@ function syncAudio(t) {
 function frame() {
   requestAnimationFrame(frame);
   if (!P || screen !== 'editor' || task) return; // export চলার সময় প্রিভিউ থামে
-  const t = vid.currentTime;
+  const t = vid.currentTime, now = performance.now();
+  if (!vid.paused && now - drawn < 32) return; // চলার সময় ৩০fps যথেষ্ট
+  drawn = now;
   if (!vid.paused) {
     if (t >= P.edit.end) { vid.pause(); stopRecording(); }
     autoScroll = t * PPS; $('scroll').scrollLeft = autoScroll;
@@ -321,7 +325,7 @@ function frame() {
   $('time').textContent = `${clock(t)} / ${clock(P.duration)}`;
   syncAudio(t);
 
-  const rect = $('stage').getBoundingClientRect();
+  const rect = { width: stageW, height: stageH };
   if (!rect.width) return;
   const w = 720, h = Math.round((720 * rect.height) / rect.width);
   if (view.width !== w || view.height !== h) { view.width = $('gl').width = w; view.height = $('gl').height = h; }
