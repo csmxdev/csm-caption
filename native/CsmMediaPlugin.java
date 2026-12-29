@@ -442,6 +442,8 @@ public class CsmMediaPlugin extends Plugin {
                 overlays.add(cueOverlay(captions, (float) captions.getDouble("x"), (float) captions.getDouble("y")));
                 TextureOverlay fade = fadeOverlay(call, speed, width, height);
                 if (fade != null) overlays.add(fade);
+                JSObject mark = call.getObject("mark");
+                if (mark != null) overlays.add(cueOverlay(mark, 0f, 0f));
                 video.add(new OverlayEffect(ImmutableList.copyOf(overlays)));
                 if (speed != 1f) video.add(new SpeedChangeEffect(speed));
 

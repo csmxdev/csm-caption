@@ -141,7 +141,7 @@ async function startProject(it) {
   $('pickMsg').textContent = 'খোলা হচ্ছে…';
   try {
     const { path } = await Media.open({ uri: it.uri, slot: 'video' });
-    P = { job: newId(), path, src: Cap.convertFileSrc(path), thumb: it.thumb, duration: it.duration, lines: [], edit: newEdit(it.duration), hasAudio: true, fontId: null, sel: -1, layers: [], pick: -1, music: null, voices: [] };
+    P = { job: newId(), path, src: Cap.convertFileSrc(path), thumb: it.thumb, duration: it.duration, lines: [], edit: newEdit(it.duration), hasAudio: true, fontId: null, sel: -1, layers: [], wm: Math.floor(Math.random() * 4), pick: -1, music: null, voices: [] };
     if (style.font === 'CsmCustom') style.font = 'auto';
     vid.src = P.src;
     $('film').replaceChildren(); $('music').removeAttribute('src');
@@ -338,6 +338,7 @@ function frame() {
   P.layers.forEach((l, i) => { if (t >= l.start && t <= l.end) boxes.push({ ...drawLayer(vctx, l, w, h), target: i }); });
   const line = P.lines.find((l) => t >= l[0].s && t <= l[l.length - 1].e);
   if (line) boxes.push({ ...drawCaption(vctx, style, line, t, style.x * w, style.y * h, w, h), target: 'cap' });
+  if (!unlocked()) boxes.push({ ...drawMark(vctx, w, h, P.wm), target: 'wm' });
   if (tr.color) { vctx.globalAlpha = tr.alpha; vctx.fillStyle = tr.color; vctx.fillRect(0, 0, w, h); vctx.globalAlpha = 1; }
 }
 
@@ -357,6 +358,7 @@ view.onpointerdown = (down) => {
   const x = ((down.clientX - r.left) / r.width) * view.width, y = ((down.clientY - r.top) / r.height) * view.height;
   const hit = [...boxes].reverse().find((b) => x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h);
   if (!hit) { touches.delete(down.pointerId); return toggle(); }
+  if (hit.target === 'wm') { touches.delete(down.pointerId); return askPin(); }
   const obj = hit.target === 'cap' ? style : P.layers[hit.target];
   if (hit.target !== 'cap') P.pick = hit.target;
   grab = { obj, target: hit.target, r, dx: obj.x - x / view.width, dy: obj.y - y / view.height, at: { x: down.clientX, y: down.clientY } };
@@ -733,6 +735,16 @@ async function layerCues(dir, width, height, start, end, check) {
   return { cues, blank: check(await savePng(canvas, dir, 'blank.png')) };
 }
 
+/** ওয়াটারমার্ক সবার ওপরে, পুরো ভিডিও জুড়ে */
+async function markCues(dir, width, height, start, end, check) {
+  await markLogo.decode().catch(() => {});
+  const canvas = el('canvas', { width, height }), ctx = canvas.getContext('2d');
+  const blank = check(await savePng(canvas, dir, 'markblank.png'));
+  drawMark(ctx, width, height, P.wm);
+  const path = check(await savePng(canvas, dir, 'mark.png'));
+  return { cues: [{ s: 0, e: Math.round((end - start) * 1000) + 5000, path }], blank };
+}
+
 /** caption strip-এর ছবিগুলো (animation সহ) */
 async function captionCues(dir, width, height, start, end, check) {
   const probe = el('canvas').getContext('2d');
@@ -790,6 +802,7 @@ $('export').onclick = () => job(async (me, check) => {
   const audio = await buildAudio(me, check((await Media.ensureDir({ name: `mix-${P.job}` })).path), start, end, check);
   const layers = await layerCues(dir, width, height, start, end, check);
   const captions = await captionCues(dir, width, height, start, end, check);
+  const mark = unlocked() ? null : await markCues(dir, width, height, start, end, check);
   const { path: dst } = check(await Media.ensurePath({ dir, name: 'out.mp4' }));
 
   progress('Render হচ্ছে', 0);
@@ -799,7 +812,7 @@ $('export').onclick = () => job(async (me, check) => {
     startMs: Math.round(start * 1000), endMs: Math.round(end * 1000),
     speed: P.edit.speed, volume: P.edit.volume, matrix: columnMajor(gradeMatrix(P.edit)),
     intro: P.edit.intro, outro: P.edit.outro, introMs: INTRO_SEC * 1000, outroMs: OUTRO_SEC * 1000,
-    layers, captions, audio,
+    layers, captions, audio, mark,
   }));
   me.nativeId = null;
 

@@ -18,7 +18,7 @@ async function signedIn(req, project) {
     if (!jwk) return false;
     const alg = { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' };
     const key = await crypto.subtle.importKey('jwk', jwk, alg, false, ['verify']);
-    return await crypto.subtle.verify(alg, key, b64(sig), new TextEncoder().encode(`${h}.${p}`));
+    return (await crypto.subtle.verify(alg, key, b64(sig), new TextEncoder().encode(`${h}.${p}`))) && claim.sub;
   } catch {
     return false;
   }
@@ -63,9 +63,16 @@ function roman(word) {
 export default {
   async fetch(req, env) {
     if (req.method === 'OPTIONS') return new Response(null, { headers: CORS });
-    if (!(await signedIn(req, env.FIREBASE_PROJECT_ID))) return json({ error: 'আবার sign in করুন' }, 401);
+    const user = await signedIn(req, env.FIREBASE_PROJECT_ID);
+    if (!user) return json({ error: 'আবার sign in করুন' }, 401);
     const u = new URL(req.url);
     try {
+      if (u.pathname === '/api/unlock' && req.method === 'POST') {
+        // বারবার আন্দাজ ঠেকাতে: প্রতি account মিনিটে ৫ বার
+        if (!(await env.PIN_LIMIT.limit({ key: user })).success) return json({ error: 'অনেকবার চেষ্টা, ১ মিনিট পরে দিন' }, 429);
+        const { pin } = await req.json();
+        return env.WM_PIN && pin === env.WM_PIN ? json({ ok: true }) : json({ error: 'PIN ভুল' }, 403);
+      }
       if (u.pathname !== '/api/transcribe' || req.method !== 'POST') return json({ error: 'not found' }, 404);
 
       const lang = req.headers.get('x-lang') || 'auto';
