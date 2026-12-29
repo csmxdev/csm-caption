@@ -40,7 +40,8 @@ export default {
         case '/api/sign': {
           // asset = নিজের font বা logo
           const [kind, name] = body.asset ? ['raw', `asset-${body.asset}.bin`] : ['video', 'in'];
-          return json({ url: api(env, kind, 'upload'), fields: await signed(env, { public_id: `${dir}/${name}` }) });
+          const extra = body.asset ? { access_mode: 'public' } : {};
+          return json({ url: api(env, kind, 'upload'), fields: await signed(env, { public_id: `${dir}/${name}`, ...extra }) });
         }
         case '/api/transcribe':
           await dispatch(env, { mode: 'transcribe', job, lang: ['bn', 'en'].includes(body.lang) ? body.lang : 'auto' });
