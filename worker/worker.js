@@ -117,14 +117,29 @@ async function backup(env, uid, b) {
 }
 
 // Gemini: আলাদা speech model দিয়ে শব্দ ও সময়, তারপর অডিও শুনে বানান ঠিক করা
+// একাধিক API key (নতুন লাইনে আলাদা) রাখা যায়; একটা key fail (rate limit/quota) করলে পরেরটা try হয়
 async function gemini(env, model, input, generation_config) {
-  const r = await fetch('https://generativelanguage.googleapis.com/v1beta/interactions', {
-    method: 'POST', signal: AbortSignal.timeout(25000), headers: { 'x-goog-api-key': env.GEMINI_KEY, 'content-type': 'application/json' },
-    body: JSON.stringify({ model: `models/${model}`, input, generation_config, store: false }),
-  });
-  if (!r.ok) throw new Error(`Gemini ${r.status}: ${(await r.text()).slice(0, 200)}`);
-  const content = ((await r.json()).steps || []).filter((s) => s.type === 'model_output').flatMap((s) => s.content || []);
-  return { text: content.map((c) => c.text || '').join(''), words: content.flatMap((c) => c.annotations || []).filter((a) => a.type === 'word_info') };
+  const keys = (env.GEMINI_KEYS || env.GEMINI_KEY || '').split('\n').map((s) => s.trim()).filter(Boolean);
+  if (!keys.length) throw new Error('GEMINI_KEYS server-এ নেই');
+  let lastErr;
+  for (const key of keys) {
+    try {
+      const r = await fetch('https://generativelanguage.googleapis.com/v1beta/interactions', {
+        method: 'POST', signal: AbortSignal.timeout(25000), headers: { 'x-goog-api-key': key, 'content-type': 'application/json' },
+        body: JSON.stringify({ model: `models/${model}`, input, generation_config, store: false }),
+      });
+      if (!r.ok) {
+        const msg = `Gemini ${r.status}: ${(await r.text()).slice(0, 200)}`;
+        if (r.status === 429 || r.status === 403 || r.status >= 500) { lastErr = new Error(msg); continue; } // এই key-তে সমস্যা, পরের key try করা হবে
+        throw new Error(msg); // অন্য ধরনের error হলে সাথে সাথে থামা (key বদলে লাভ নেই)
+      }
+      const content = ((await r.json()).steps || []).filter((s) => s.type === 'model_output').flatMap((s) => s.content || []);
+      return { text: content.map((c) => c.text || '').join(''), words: content.flatMap((c) => c.annotations || []).filter((a) => a.type === 'word_info') };
+    } catch (e) {
+      lastErr = e;
+    }
+  }
+  throw lastErr;
 }
 const CODES = { bn: ['bn-BD'], en: ['en-US'], hinglish: ['hi-IN'] };
 const EDITOR = 'You are a careful caption editor. Listen to the audio and correct the draft words. Use the meaning of the whole sentence so every line reads as natural, correctly spelled text in the spoken language (standard Bangla Academy spelling for Bangla). Fix misheard words. Never translate or invent speech that is not in the audio. Keep exactly the same number of items in the same order, one word per item. Reply with only a JSON array of strings.';
@@ -188,7 +203,7 @@ export default {
       const engine = req.headers.get('x-engine') || 'auto', log = [];
       if (engine !== 'worker') {
         try {
-          if (!env.GEMINI_KEY) throw new Error('GEMINI_KEY server-এ নেই');
+          if (!env.GEMINI_KEYS && !env.GEMINI_KEY) throw new Error('GEMINI_KEYS server-এ নেই');
           const found = await hear(env, body.audio, lang, log);
           if (!found.length) throw new Error('Gemini কোনো শব্দ দেয়নি');
           if (lang === 'hinglish') for (const x of found) x.w = roman(x.w);
