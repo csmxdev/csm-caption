@@ -55,7 +55,12 @@ jobs:
           android {
               packagingOptions {
                   pickFirst 'lib/*/libc++_shared.so'
+                  // .so ফাইল APK-এর ভেতরে compress করে রাখা
+                  jniLibs { useLegacyPackaging = true }
               }
+              // শুধু 64-bit ARM ফোনের library রাখা
+              defaultConfig { ndk { abiFilters 'arm64-v8a' } }
+              buildTypes { release { signingConfig signingConfigs.debug } }
           }
           GRADLE
           # Bengali subtitle burn-এর জন্য default font APK-এর ভেতরেই bundled থাকবে
@@ -63,8 +68,11 @@ jobs:
           mkdir -p android/app/src/main/assets/fonts
           cp /usr/share/fonts/truetype/noto/NotoSansBengali-Bold.ttf android/app/src/main/assets/fonts/
           npx cap sync android
-          cd android && chmod +x gradlew && ./gradlew assembleDebug
+          cd android && chmod +x gradlew && ./gradlew assembleRelease
+          # সাইজ কোথায় যাচ্ছে তা log-এ দেখা
+          ls -lh app/build/outputs/apk/release/
+          unzip -lv app/build/outputs/apk/release/app-release.apk | sort -k3 -n -r | head -15
       - uses: actions/upload-artifact@v4
         with:
           name: CSM-Caption-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          path: android/app/build/outputs/apk/release/app-release.apk
