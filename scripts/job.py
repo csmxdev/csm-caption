@@ -225,7 +225,7 @@ def burn(src, conf, dst, font_path=NOTO, logo=None):
 def asset(aid, path):
     if not re.fullmatch(r"[a-f0-9]{32}", aid or ""):
         return None
-    download(url("raw", f"{DIR}/asset-{aid}"), path)
+    download(url("raw", f"{DIR}/asset-{aid}.bin"), path)
     return path
 
 
