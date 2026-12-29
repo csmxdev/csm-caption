@@ -12,29 +12,45 @@
 <div id="lock" class="screen">
   <img class="logo" src="icon.png" alt="">
   <h1>CSM Caption</h1>
-  <p class="dim">চালু করতে password দিন</p>
-  <div class="pass"><input id="lockPass" type="password" placeholder="Password" autocomplete="off"><button class="eye" data-for="lockPass"></button></div>
-  <input id="lockApi" type="url" placeholder="Worker URL" hidden>
-  <button id="unlock" class="primary">প্রবেশ করুন</button>
+  <p class="dim">চালু করতে sign in করুন</p>
+  <button id="unlock" class="primary">Google দিয়ে sign in</button>
   <p id="lockMsg" class="err"></p>
+  <p class="credit">Developed by CSM Mohasin Alam</p>
 </div>
 
 <div id="home" class="screen" hidden>
   <header><img src="icon.png" alt=""><b>CSM Caption</b><button class="icon" id="openSettings"></button></header>
   <button id="newProject" class="hero"><span class="plus">+</span><b>নতুন Project</b><small>ভিডিও বাছুন, caption বসান</small></button>
   <p class="dim center">৫ মিনিট ও ১০০MB পর্যন্ত ভিডিও</p>
+  <p class="credit">Developed by CSM Mohasin Alam</p>
 </div>
 
 <div id="settings" class="screen" hidden>
   <header><button class="icon" data-back></button><b>সেটিংস</b></header>
   <div class="card">
-    <label>Password</label>
-    <div class="pass"><input id="setPass" type="password"><button class="eye" data-for="setPass"></button></div>
-    <label>Worker URL</label><input id="setApi" type="url">
-    <button id="saveSettings" class="primary">সেভ করুন</button>
-    <button id="logout" class="ghost">Lock করুন</button>
+    <b>Account</b>
+    <p id="account" class="dim"></p>
+    <button id="logout" class="ghost">Sign out</button>
   </div>
-  <p class="dim center">Password বদলাতে GitHub-এর APP_KEY secret বদলে setup আবার চালাতে হবে।</p>
+  <div class="card">
+    <b>ডিজাইন</b>
+    <div class="row"><span>বোতাম সাইজ</span><input type="range" data-ui="s" min="0.8" max="1.3" step="0.05"></div>
+    <div class="row"><span>আইকন সাইজ</span><input type="range" data-ui="ic" min="0.8" max="1.4" step="0.05"></div>
+    <div class="row"><span>কাচের ঘনত্ব</span><input type="range" data-ui="glass" min="0.03" max="0.3" step="0.01"></div>
+    <div class="row"><span>ব্লার</span><input type="range" data-ui="blur" min="0" max="30" step="1"></div>
+    <div class="row"><span>গোল কোণা</span><input type="range" data-ui="round" min="0.3" max="1.6" step="0.1"></div>
+    <button id="uiReset" class="ghost">আগের মতো করুন</button>
+  </div>
+  <div class="card contacts">
+    <b>Developer ও Admin</b>
+    <p>CSM Mohasin Alam</p>
+    <a href="https://csm.mohasin.bro.bd" target="_blank"><span>Website</span>csm.mohasin.bro.bd</a>
+    <a href="mailto:admin@mohasin.bro.bd"><span>Admin email</span>admin@mohasin.bro.bd</a>
+    <a href="mailto:csm.mohasin@gmail.com"><span>Email</span>csm.mohasin@gmail.com</a>
+    <a href="https://facebook.com/csm.mohasin" target="_blank"><span>Facebook</span>csm.mohasin</a>
+    <a href="https://wa.me/8801625891245" target="_blank"><span>WhatsApp</span>01625891245</a>
+    <a href="tel:+8801625891245"><span>Phone</span>01625891245</a>
+  </div>
 </div>
 
 <div id="picker" class="screen" hidden>
@@ -94,5 +110,6 @@
 <script src="captions.js"></script>
 <script src="media.js"></script>
 <script src="app.js"></script>
+<script src="ui.js"></script>
 </body>
 </html>

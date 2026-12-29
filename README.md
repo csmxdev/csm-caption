@@ -12,5 +12,5 @@
 
 ## বসানো
 1. সব ফাইল GitHub repo-তে আপলোড করুন (পুরনোগুলোর ওপর)।
-2. Secrets: `CF_API_TOKEN`, `CF_ACCOUNT_ID`, `APP_KEY`
+2. Secrets: `CF_API_TOKEN`, `CF_ACCOUNT_ID`, `GOOGLE_SERVICES_JSON`, `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`
 3. Actions > setup > Run workflow, তারপর APK install করুন।

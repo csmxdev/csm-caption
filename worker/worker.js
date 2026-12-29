@@ -1,15 +1,35 @@
-// Secrets দরকার: শুধু APP_KEY
+// Firebase ID token যাচাই করে; FIREBASE_PROJECT_ID আসে workflow থেকে
 // Workers AI "AI" binding wrangler.toml-এ করা আছে, তাই আলাদা CF token/account id লাগে না।
-const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'content-type,x-app-key,x-lang', 'Access-Control-Allow-Methods': 'GET,POST,OPTIONS' };
+const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'content-type,authorization,x-lang', 'Access-Control-Allow-Methods': 'GET,POST,OPTIONS' };
 const json = (o, status = 200) => Response.json(o, { status, headers: CORS });
+
+const JWKS = 'https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com';
+const b64 = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+const part = (s) => JSON.parse(new TextDecoder().decode(b64(s)));
+
+async function signedIn(req, project) {
+  try {
+    const [h, p, sig] = (req.headers.get('authorization') || '').replace(/^Bearer /, '').split('.');
+    const head = part(h), claim = part(p), now = Date.now() / 1000;
+    if (!project || head.alg !== 'RS256' || claim.aud !== project || claim.iss !== `https://securetoken.google.com/${project}`) return false;
+    if (!claim.sub || !(claim.exp > now) || !(claim.iat <= now + 300) || claim.firebase?.sign_in_provider !== 'google.com') return false;
+    const { keys } = await (await fetch(JWKS, { cf: { cacheTtl: 3600, cacheEverything: true } })).json();
+    const jwk = keys.find((k) => k.kid === head.kid);
+    if (!jwk) return false;
+    const alg = { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' };
+    const key = await crypto.subtle.importKey('jwk', jwk, alg, false, ['verify']);
+    return await crypto.subtle.verify(alg, key, b64(sig), new TextEncoder().encode(`${h}.${p}`));
+  } catch {
+    return false;
+  }
+}
 
 export default {
   async fetch(req, env) {
     if (req.method === 'OPTIONS') return new Response(null, { headers: CORS });
-    if (!env.APP_KEY || req.headers.get('x-app-key') !== env.APP_KEY) return json({ error: 'App key ভুল' }, 401);
+    if (!(await signedIn(req, env.FIREBASE_PROJECT_ID))) return json({ error: 'আবার sign in করুন' }, 401);
     const u = new URL(req.url);
     try {
-      if (u.pathname === '/api/ping') return json({ ok: true });
       if (u.pathname !== '/api/transcribe' || req.method !== 'POST') return json({ error: 'not found' }, 404);
 
       const lang = req.headers.get('x-lang') || 'auto';

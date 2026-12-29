@@ -49,21 +49,36 @@ $('closePanel').innerHTML = icon('close');
 let toastTimer;
 function toast(t) { $('toast').textContent = t; $('toast').hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => ($('toast').hidden = true), 3500); }
 
-/* ---------- server: এখন শুধু caption (Whisper) এর জন্য ব্যবহার হয় ---------- */
-const apiBase = () => (store.get('api') || window.API_URL || '').replace(/\/$/, '');
-async function call(path, body = {}, key = store.get('key'), base = apiBase()) {
-  const r = await fetch(`${base}/api/${path}?${new URLSearchParams(body)}`, {
-    method: 'GET',
-    headers: { 'x-app-key': key },
-  });
-  const data = await r.json().catch(() => ({ error: `Error ${r.status}` }));
-  if (data.error) throw new Error(data.error);
+/* ---------- Google sign in (Firebase) ---------- */
+const GoogleAuth = window.Capacitor?.registerPlugin?.('GoogleAuth') || window.Capacitor?.Plugins?.GoogleAuth;
+const apiBase = () => (window.API_URL || '').replace(/\/$/, '');
+let session = null;
+try { session = JSON.parse(store.get('session') || 'null'); } catch {}
+function setSession(s) { session = s; store.set('session', s ? JSON.stringify(s) : ''); $('account').textContent = s?.email || ''; }
+
+async function firebase(url, type, body) {
+  const r = await fetch(`${url}?key=${window.FIREBASE_KEY}`, { method: 'POST', headers: { 'content-type': type }, body });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw Object.assign(new Error(data.error?.message || `Error ${r.status}`), { status: r.status });
   return data;
+}
+async function token() {
+  if (!session) throw new Error('আগে sign in করুন');
+  if (Date.now() < session.exp) return session.token;
+  try {
+    const d = await firebase('https://securetoken.googleapis.com/v1/token', 'application/x-www-form-urlencoded',
+      new URLSearchParams({ grant_type: 'refresh_token', refresh_token: session.refresh }).toString());
+    setSession({ ...session, token: d.id_token, refresh: d.refresh_token, exp: Date.now() + (d.expires_in - 60) * 1000 });
+  } catch (e) {
+    if (e.status === 400) { signOut(); throw new Error('আবার sign in করুন'); }
+    throw e;
+  }
+  return session.token;
 }
 async function transcribeChunk(blob, lang) {
   const r = await fetch(`${apiBase()}/api/transcribe`, {
     method: 'POST',
-    headers: { 'x-app-key': store.get('key'), 'x-lang': lang, 'content-type': 'application/octet-stream' },
+    headers: { authorization: `Bearer ${await token()}`, 'x-lang': lang, 'content-type': 'application/octet-stream' },
     body: blob,
   });
   const data = await r.json().catch(() => ({ error: `Error ${r.status}` }));
@@ -72,30 +87,22 @@ async function transcribeChunk(blob, lang) {
 }
 
 /* ---------- lock ও settings ---------- */
+function signOut() { setSession(null); show('lock'); }
 $('unlock').onclick = async () => {
-  const key = $('lockPass').value.trim();
-  const base = ($('lockApi').value.trim() || apiBase()).replace(/\/$/, '');
-  if (!base) { $('lockApi').hidden = false; return ($('lockMsg').textContent = 'Worker URL দিন'); }
   $('unlock').disabled = true; $('lockMsg').textContent = '';
   try {
-    await call('ping', {}, key, base);
-    store.set('key', key); store.set('api', base); store.set('open', '1'); $('lockPass').value = '';
+    const { idToken } = await GoogleAuth.signIn({ clientId: window.GOOGLE_CLIENT_ID });
+    const d = await firebase('https://identitytoolkit.googleapis.com/v1/accounts:signInWithIdp', 'application/json',
+      JSON.stringify({ postBody: `id_token=${idToken}&providerId=google.com`, requestUri: 'http://localhost', returnSecureToken: true }));
+    setSession({ email: d.email, token: d.idToken, refresh: d.refreshToken, exp: Date.now() + (d.expiresIn - 60) * 1000 });
     show('home');
   } catch (e) {
-    $('lockMsg').textContent = e.message === 'Failed to fetch' ? 'ইন্টারনেট বা Worker URL দেখুন' : e.message;
-    if (e.message === 'Failed to fetch') $('lockApi').hidden = false;
+    $('lockMsg').textContent = e.message === 'Failed to fetch' ? 'ইন্টারনেট দেখুন' : e.message;
   }
   $('unlock').disabled = false;
 };
-$('openSettings').onclick = () => { $('setPass').value = store.get('key'); $('setPass').type = 'password'; $('setApi').value = apiBase(); show('settings'); };
-$('saveSettings').onclick = async () => {
-  try {
-    const key = $('setPass').value.trim(), base = $('setApi').value.trim().replace(/\/$/, '');
-    await call('ping', {}, key, base);
-    store.set('key', key); store.set('api', base); toast('সেভ হয়েছে ✅');
-  } catch (e) { toast('❌ ' + e.message); }
-};
-$('logout').onclick = () => { store.set('open', ''); store.set('key', ''); show('lock'); };
+$('openSettings').onclick = () => show('settings');
+$('logout').onclick = signOut;
 
 /* ---------- নিজস্ব picker ---------- */
 let pickType = 'video', offset = 0, onPick = null, pickRun = 0;
@@ -783,4 +790,5 @@ Media?.addListener('renderProgress', (e) => { if (task) progress($('stage_text')
 /* ---------- শুরু ---------- */
 frame();
 history.replaceState({ name: 'lock' }, '');
-if (store.get('open') && store.get('key')) { history.replaceState({ name: 'home' }, ''); show('home', false); }
+setSession(session);
+if (session) { history.replaceState({ name: 'home' }, ''); show('home', false); }
