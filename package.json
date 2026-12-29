@@ -1,7 +1,0 @@
-{
-  "name": "csm-caption",
-  "version": "1.0.0",
-  "private": true,
-  "dependencies": { "@capacitor/core": "9.2.1", "@capacitor/android": "9.2.1", "@capacitor/app": "9.0.3" },
-  "devDependencies": { "@capacitor/cli": "9.2.1" }
-}
