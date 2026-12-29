@@ -77,7 +77,8 @@ jobs:
             i=$((i+1))
           done
           if [ -z "$urls" ]; then echo "::error::কমপক্ষে একটা CF account (CF_API_TOKEN_1/CF_ACCOUNT_ID_1) লাগবে"; exit 1; fi
-          echo "window.API_URLS='$urls';window.FIREBASE_KEY='$FIREBASE_KEY';window.GOOGLE_CLIENT_ID='$GOOGLE_CLIENT_ID';" > ../www/config.js
+          gemini_count=$(printf '%s\n' "$GEMINI_KEYS" | awk 'NF { n++ } END { print n+0 }')
+          echo "window.API_URLS='$urls';window.GEMINI_SERVER_COUNT=$gemini_count;window.FIREBASE_KEY='$FIREBASE_KEY';window.GOOGLE_CLIENT_ID='$GOOGLE_CLIENT_ID';" > ../www/config.js
       - name: APK বানানো
         run: |
           npm install
