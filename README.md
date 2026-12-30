@@ -14,9 +14,9 @@ The selected server is used for the complete run. Captions are proofread for spe
 - One-tap Music Reel, Long Music Video, Short/Reel, and Status templates that apply caption styling, font, ratio, and transitions before caption generation.
 - Custom templates sync to the signed-in account; publishing adds them to the community gallery with report-based auto-hiding and per-account rate limits.
 - 22 caption templates, 6 animations, and Bengali fonts.
-- Video filters, adjustments, transitions, text, stickers, music, and voiceover; audio timeline tracks include waveforms.
+- Video filters, adjustments, transitions, text, stickers, music, and voiceover; audio timeline tracks include waveforms. The timeline supports multiple video clips with insert-at-playhead, drag-to-reorder, ripple delete, two-sided clip trim, playhead split, zoom, and snapping. Captions and visual layers stay aligned with their source clip as the sequence changes.
 - On-device video editing and export; only short audio chunks are sent to the selected caption service.
-- Drafts, cloud backup, and export progress.
+- Local drafts preserve multi-clip projects; cloud backup currently supports single-video drafts. Export progress is shown in-app.
 - Persistent personal fonts, with admin-shared fonts shown first in the library.
 - In-app admin notifications when a new account is created.
 

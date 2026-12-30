@@ -175,9 +175,7 @@ public class CsmMediaPlugin extends Plugin {
                 File dir = new File(getContext().getCacheDir(), "media");
                 dir.mkdirs();
                 String prefix = call.getString("slot", "video");
-                File[] old = dir.listFiles();
-                if (old != null) for (File f : old) if (f.getName().startsWith(prefix)) f.delete();
-                File out = new File(dir, prefix + System.currentTimeMillis() + ("video".equals(prefix) ? ".mp4" : ".img"));
+                File out = new File(dir, prefix + System.nanoTime() + ("video".equals(prefix) ? ".mp4" : ".img"));
                 try (InputStream in = getContext().getContentResolver().openInputStream(Uri.parse(uri));
                      OutputStream os = new FileOutputStream(out)) {
                     copy(in, os, 0);
@@ -360,6 +358,16 @@ public class CsmMediaPlugin extends Plugin {
             .build();
     }
 
+    private MediaItem clip(String src, int startMs, int endMs) {
+        return new MediaItem.Builder()
+            .setUri(Uri.fromFile(new File(plain(src))))
+            .setClippingConfiguration(new MediaItem.ClippingConfiguration.Builder()
+                .setStartPositionMs(startMs)
+                .setEndPositionMs(endMs)
+                .build())
+            .build();
+    }
+
     /** ভিডিওর একটা অংশের অডিও 16kHz mono AAC (.m4a) করে বের করে */
     @PluginMethod
     public void extractAudio(PluginCall call) {
@@ -404,6 +412,11 @@ public class CsmMediaPlugin extends Plugin {
     public void render(PluginCall call) {
         ui.post(() -> {
             try {
+                JSArray clipSpecs = call.getArray("clips");
+                if (clipSpecs != null && clipSpecs.length() > 0) {
+                    renderClips(call, clipSpecs);
+                    return;
+                }
                 float speed = call.getFloat("speed", 1f);
                 float volume = call.getFloat("volume", 1f);
                 String mix = plain(call.getString("audio", ""));
@@ -469,6 +482,83 @@ public class CsmMediaPlugin extends Plugin {
         });
     }
 
+    private void renderClips(PluginCall call, JSArray clipSpecs) throws Exception {
+        float speed = call.getFloat("speed", 1f);
+        float volume = call.getFloat("volume", 1f);
+        String mix = plain(call.getString("audio", ""));
+        int width = call.getInt("width", 720), height = call.getInt("height", 1280);
+        float[] grade = floats(call.getArray("matrix"));
+        List<EditedMediaItem> items = new ArrayList<>();
+
+        for (int i = 0; i < clipSpecs.length(); i++) {
+            org.json.JSONObject spec = clipSpecs.getJSONObject(i);
+            String src = spec.getString("src");
+            int startMs = spec.getInt("startMs"), endMs = spec.getInt("endMs");
+            String intro = spec.optString("intro", "none"), outro = spec.optString("outro", "none");
+
+            List<AudioProcessor> audio = new ArrayList<>();
+            if (mix.isEmpty() && volume != 1f) {
+                ChannelMixingAudioProcessor gain = new ChannelMixingAudioProcessor();
+                for (int n = 1; n <= 8; n++) {
+                    try { gain.putChannelMixingMatrix(ChannelMixingMatrix.create(n, n).scaleBy(volume)); }
+                    catch (UnsupportedOperationException ignored) {}
+                }
+                audio.add(gain);
+            }
+            if (mix.isEmpty() && speed != 1f) {
+                SonicAudioProcessor sonic = new SonicAudioProcessor();
+                sonic.setSpeed(speed);
+                audio.add(sonic);
+            }
+
+            List<Effect> video = new ArrayList<>();
+            video.add(FrameDropEffect.createDefaultFrameDropEffect(call.getInt("fps", 60) / speed));
+            video.add(Presentation.createForWidthAndHeight(width, height, Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP));
+            video.add((RgbMatrix) (timeUs, useHdr) -> grade);
+            if (i == 0 && "zoom".equals(intro)) video.add(zoomIn(call.getInt("introMs", 600) * 1000L * speed));
+
+            List<TextureOverlay> overlays = new ArrayList<>();
+            overlays.add(cueOverlay(toJSObject(spec.getJSONObject("layers")), 0f, 0f));
+            JSObject captions = toJSObject(spec.getJSONObject("captions"));
+            overlays.add(cueOverlay(captions, (float) captions.getDouble("x"), (float) captions.getDouble("y")));
+            TextureOverlay fade = fadeOverlay(
+                intro, outro, call.getInt("introMs", 600), call.getInt("outroMs", 600),
+                (endMs - startMs) * 1000L, speed, width, height
+            );
+            if (fade != null) overlays.add(fade);
+            if (!spec.isNull("mark")) overlays.add(cueOverlay(toJSObject(spec.getJSONObject("mark")), 0f, 0f));
+            video.add(new OverlayEffect(ImmutableList.copyOf(overlays)));
+            if (speed != 1f) video.add(new SpeedChangeEffect(speed));
+
+            EditedMediaItem item = new EditedMediaItem.Builder(clip(src, startMs, endMs))
+                .setRemoveAudio(!mix.isEmpty())
+                .setEffects(new Effects(audio, video))
+                .build();
+            items.add(item);
+        }
+
+        List<EditedMediaItemSequence> sequences = new ArrayList<>();
+        sequences.add(new EditedMediaItemSequence(ImmutableList.copyOf(items)));
+        if (!mix.isEmpty()) {
+            EditedMediaItem sound = new EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(new File(mix)))).build();
+            sequences.add(new EditedMediaItemSequence(sound));
+        }
+        Composition composition = new Composition.Builder(sequences)
+            .setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)
+            .build();
+        start(call, composition, new File(plain(call.getString("dst", ""))), true);
+    }
+
+    private JSObject toJSObject(org.json.JSONObject source) throws Exception {
+        JSObject out = new JSObject();
+        java.util.Iterator<String> keys = source.keys();
+        while (keys.hasNext()) {
+            String key = keys.next();
+            out.put(key, source.get(key));
+        }
+        return out;
+    }
+
     private static float[] floats(JSArray array) throws Exception {
         float[] out = new float[array.length()];
         for (int i = 0; i < out.length; i++) out[i] = (float) array.getDouble(i);
@@ -494,8 +584,12 @@ public class CsmMediaPlugin extends Plugin {
 
     /** শুরু/শেষের fade: এক রঙের ছবি, যার স্বচ্ছতা সময়ের সাথে বদলায় */
     private TextureOverlay fadeOverlay(PluginCall call, float speed, int width, int height) {
-        String intro = call.getString("intro", "none");
-        String outro = call.getString("outro", "none");
+        long lengthUs = (call.getInt("endMs", 0) - call.getInt("startMs", 0)) * 1000L;
+        return fadeOverlay(call.getString("intro", "none"), call.getString("outro", "none"),
+            call.getInt("introMs", 600), call.getInt("outroMs", 600), lengthUs, speed, width, height);
+    }
+
+    private TextureOverlay fadeOverlay(String intro, String outro, int introMs, int outroMs, long lengthUs, float speed, int width, int height) {
         boolean in = "black".equals(intro) || "white".equals(intro);
         boolean out = "black".equals(outro) || "white".equals(outro);
         if (!in && !out) return null;
@@ -503,9 +597,8 @@ public class CsmMediaPlugin extends Plugin {
         black.eraseColor(Color.BLACK);
         Bitmap white = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
         white.eraseColor(Color.WHITE);
-        float inUs = call.getInt("introMs", 600) * 1000f * speed;
-        float outUs = call.getInt("outroMs", 600) * 1000f * speed;
-        long lengthUs = (call.getInt("endMs", 0) - call.getInt("startMs", 0)) * 1000L;
+        float inUs = introMs * 1000f * speed;
+        float outUs = outroMs * 1000f * speed;
         return new BitmapOverlay() {
             private long first = C.TIME_UNSET;
 

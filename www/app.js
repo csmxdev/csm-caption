@@ -6,7 +6,7 @@ const clamp = (v, a, b) => Math.min(Math.max(v, a), b);
 const clock = (t) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
 const Cap = window.Capacitor;
 const Media = Cap?.Plugins?.CsmMedia;
-const PPS = 60; // timeline: প্রতি সেকেন্ডে কত px
+let PPS = 60; // timeline: প্রতি সেকেন্ডে কত px
 
 const ICONS = {
   back: 'M15 5l-7 7 7 7', gear: 'M12 9a3 3 0 100 6 3 3 0 000-6zM19 12l2-1-2-4-2 1-2-1-.5-2h-5L9 7 7 8 5 7l-2 4 2 1v1l-2 1 2 4 2-1 2 1 .5 2h5l.5-2 2-1 2 1 2-4-2-1z',
@@ -235,7 +235,7 @@ $('newProject').onclick = () => openPicker('video', startProject);
 let pendingMedia = null, activeTemplateCategory = '', savedTemplates = { mine: [], community: [] };
 async function startProject(it) {
   if (it.size > 100e6) return toast('ফাইল ১০০MB-এর বেশি');
-  if (it.duration > 300) return toast('ভিডিও ৫ মিনিটের বেশি');
+  if (it.duration > 900) return toast('ভিডিও ১৫ মিনিটের বেশি');
   pendingMedia = it;
   $('templateSetup').hidden = false;
   $('templateMessage').textContent = '';
@@ -391,12 +391,13 @@ async function launchTemplate(template, autoCaption = true) {
   try {
     const { path } = await Media.open({ uri: item.uri, slot: 'video' });
     if (template) Object.assign(style, DEFAULT_STYLE, template.style);
+    const clip = { id: newId(), uri: item.uri, path, src: Cap.convertFileSrc(path), name: item.name, thumb: item.thumb, sourceDuration: item.duration, in: 0, out: item.duration };
     P = {
-      uri: item.uri, name: item.name, job: newId(), path, src: Cap.convertFileSrc(path), thumb: item.thumb,
+      uri: item.uri, name: item.name, job: newId(), path, src: clip.src, thumb: item.thumb,
       duration: item.duration, lines: [], edit: { ...newEdit(item.duration), ...(template?.edit || {}) },
       hasAudio: true, fontId: null, sel: -1, layers: [], wm: Math.floor(Math.random() * 4), pick: -1,
       music: null, voices: [], templateId: template?.id || '', templateName: template?.name || '',
-      templateAutoCaption: !!template && autoCaption,
+      templateAutoCaption: !!template && autoCaption, clips: [clip], activeClipIndex: 0, selectedClipId: clip.id, loadedClipId: clip.id,
     };
     $('editorProjectName').textContent = item.name || 'New project';
     vid.src = P.src;
@@ -409,6 +410,200 @@ async function launchTemplate(template, autoCaption = true) {
 
 /* ---------- player ---------- */
 const vid = $('vid');
+function clipLayout() {
+  let position = 0;
+  return (P?.clips || []).map((clip, index) => {
+    const duration = Math.max(0, clip.out - clip.in), start = position;
+    position += duration;
+    return { clip, index, start, end: position, duration };
+  });
+}
+function projectDuration() { return clipLayout().reduce((total, entry) => total + entry.duration, 0); }
+function projectTime() {
+  if (P?.pendingClipSeek) return P.pendingClipSeek.time;
+  const entry = clipLayout().find((item) => item.index === P?.activeClipIndex);
+  return entry ? entry.start + vid.currentTime - entry.clip.in : vid.currentTime;
+}
+function seekProjectTime(time, resume = !vid.paused) {
+  if (!P?.clips?.length) { vid.currentTime = time; return; }
+  const entries = clipLayout();
+  const target = clamp(time, 0, entries.at(-1)?.end || 0);
+  const entry = entries.find((item) => target < item.end - 0.001) || entries.at(-1);
+  if (!entry) return;
+  const clip = entry.clip, sourceTime = clamp(clip.in + target - entry.start, clip.in, clip.out - 0.01);
+  if (P.loadedClipId === clip.id) { P.activeClipIndex = entry.index; vid.currentTime = sourceTime; return; }
+  vid.pause();
+  P.activeClipIndex = entry.index;
+  P.path = clip.path; P.src = clip.src;
+  P.pendingClipSeek = { time: target, resume };
+  vid.src = clip.src;
+  vid.load();
+}
+function snapProjectTime(time, anchor = projectTime()) {
+  const points = [...clipLayout().flatMap((entry) => [entry.start, entry.end]), anchor];
+  const closest = points.reduce((best, point) => Math.abs(point - time) < Math.abs(best - time) ? point : best, time);
+  return Math.abs(closest - time) <= 0.18 ? closest : time;
+}
+function captureClipOwnership() {
+  const entries = clipLayout();
+  for (const word of P.lines.flat()) {
+    if (word.clipId && word.sourceS != null) continue;
+    const entry = entries.find((item) => word.s >= item.start && word.s < item.end);
+    if (!entry) continue;
+    word.clipId = entry.clip.id;
+    word.sourceS = entry.clip.in + word.s - entry.start;
+    word.sourceE = entry.clip.in + word.e - entry.start;
+  }
+  for (const layer of P.layers) {
+    if (layer.clipId && layer.clipSourceStart != null) continue;
+    const entry = entries.find((item) => layer.start >= item.start && layer.start < item.end);
+    if (!entry) continue;
+    layer.clipId = entry.clip.id;
+    layer.clipSourceStart = entry.clip.in + layer.start - entry.start;
+    layer.clipSourceEnd = entry.clip.in + Math.min(layer.end, entry.end) - entry.start;
+  }
+}
+function refreshWordOwnership(line) {
+  for (const word of line) {
+    delete word.clipId;
+    delete word.sourceS;
+    delete word.sourceE;
+    const entry = clipLayout().find((item) => word.s >= item.start && word.s < item.end);
+    if (!entry) continue;
+    word.clipId = entry.clip.id;
+    word.sourceS = entry.clip.in + word.s - entry.start;
+    word.sourceE = entry.clip.in + word.e - entry.start;
+  }
+}
+function refreshLayerOwnership(layer) {
+  delete layer.clipId;
+  delete layer.clipSourceStart;
+  delete layer.clipSourceEnd;
+  delete layer.timelineHidden;
+  const entry = clipLayout().find((item) => layer.start >= item.start && layer.start < item.end);
+  if (!entry) return;
+  layer.clipId = entry.clip.id;
+  layer.clipSourceStart = entry.clip.in + layer.start - entry.start;
+  layer.clipSourceEnd = entry.clip.in + Math.min(layer.end, entry.end) - entry.start;
+}
+function splitVideoClip(clip, time) {
+  vid.pause();
+  captureClipOwnership();
+  const entry = clipLayout().find((item) => item.clip.id === clip.id);
+  if (!entry || time <= entry.start + 0.25 || time >= entry.end - 0.25) return false;
+  const sourceSplit = clip.in + time - entry.start;
+  const right = { ...clip, id: newId(), in: sourceSplit };
+  for (const word of P.lines.flat()) {
+    if (word.clipId !== clip.id) continue;
+    if (word.sourceS >= sourceSplit) word.clipId = right.id;
+    else if (word.sourceE > sourceSplit) { word.sourceE = sourceSplit; word.e = time; }
+  }
+  for (const layer of [...P.layers]) {
+    if (layer.clipId !== clip.id) continue;
+    if (layer.clipSourceStart >= sourceSplit) layer.clipId = right.id;
+    else if (layer.clipSourceEnd > sourceSplit) {
+      P.layers.push({ ...layer, clipId: right.id, clipSourceStart: sourceSplit, start: time });
+      layer.clipSourceEnd = sourceSplit;
+      layer.end = time;
+    }
+  }
+  clip.out = sourceSplit;
+  P.clips.splice(entry.index + 1, 0, right);
+  P.selectedClipId = right.id;
+  syncClipTimeline();
+  drawTimeline();
+  return true;
+}
+function deleteSelectedVideoClip() {
+  vid.pause();
+  if (P.clips.length < 2) return toast('Project-এ অন্তত একটি video clip রাখতে হবে');
+  captureClipOwnership();
+  const index = P.clips.findIndex((clip) => clip.id === P.selectedClipId);
+  if (index < 0) return toast('Delete করার জন্য video clip select করুন');
+  const removedEntry = clipLayout().find((item) => item.clip.id === P.selectedClipId);
+  const oldEdit = { start: P.edit.start, end: P.edit.end };
+  const activeClipId = P.clips[P.activeClipIndex]?.id;
+  const [removed] = P.clips.splice(index, 1);
+  P.edit.start = oldEdit.start >= removedEntry.end - 0.001
+    ? oldEdit.start - removedEntry.duration
+    : oldEdit.start > removedEntry.start ? removedEntry.start : oldEdit.start;
+  P.edit.end = oldEdit.end >= removedEntry.end - 0.001
+    ? oldEdit.end - removedEntry.duration
+    : oldEdit.end > removedEntry.start ? removedEntry.start : oldEdit.end;
+  if (P.edit.end - P.edit.start < 0.5) { P.edit.start = 0; P.edit.end = P.duration; }
+  P.lines = P.lines.map((line) => line.filter((word) => word.clipId !== removed.id)).filter((line) => line.length);
+  P.layers = P.layers.filter((layer) => layer.clipId !== removed.id);
+  P.activeClipIndex = Math.min(index, P.clips.length - 1);
+  P.selectedClipId = P.clips[P.activeClipIndex].id;
+  syncClipTimeline();
+  const activeIndex = P.clips.findIndex((clip) => clip.id === activeClipId);
+  if (activeIndex >= 0) P.activeClipIndex = activeIndex;
+  drawTimeline();
+  seekProjectTime(Math.min(removedEntry.start, P.duration - 0.01), false);
+}
+async function insertVideoClip(item) {
+  vid.pause();
+  if (!P || item.size > 100e6) return toast('ফাইল ১০০MB-এর বেশি');
+  if (item.duration <= 0 || projectDuration() + item.duration > 900) return toast('Project সর্বোচ্চ ১৫ মিনিট হতে পারবে');
+  try {
+    captureClipOwnership();
+    const { path } = await Media.open({ uri: item.uri, slot: 'video' });
+    const time = projectTime(), beforeDuration = P.duration, oldEdit = { start: P.edit.start, end: P.edit.end };
+    const fullEdit = oldEdit.start <= 0.001 && oldEdit.end >= beforeDuration - 0.001;
+    let insertAt = P.clips.length;
+    const current = clipLayout().find((entry) => time >= entry.start && time < entry.end);
+    if (current) {
+      if (time > current.start + 0.25 && time < current.end - 0.25) {
+        splitVideoClip(current.clip, time);
+        insertAt = current.index + 1;
+      } else insertAt = time <= current.start + 0.25 ? current.index : current.index + 1;
+    }
+    const clip = { id: newId(), uri: item.uri, path, src: Cap.convertFileSrc(path), name: item.name, thumb: item.thumb, sourceDuration: item.duration, in: 0, out: item.duration };
+    const mediaInfo = await Media.frames({ path, count: 18 });
+    clip.frames = mediaInfo.frames;
+    clip.hasAudio = mediaInfo.hasAudio;
+    P.clips.splice(insertAt, 0, clip);
+    if (projectDuration() > 900) { P.clips.splice(insertAt, 1); syncClipTimeline(); return toast('Project সর্বোচ্চ ১৫ মিনিট হতে পারবে'); }
+    if (!fullEdit && time <= oldEdit.start) { P.edit.start += item.duration; P.edit.end += item.duration; }
+    else if (!fullEdit && time < oldEdit.end) P.edit.end += item.duration;
+    P.selectedClipId = clip.id;
+    P.activeClipIndex = insertAt;
+    syncClipTimeline();
+    P.hasAudio = P.clips.some((item) => item.hasAudio !== false);
+    drawTimeline();
+    seekProjectTime(Math.min(time, beforeDuration), false);
+    toast('নতুন clip playhead-এ insert হয়েছে');
+  } catch (error) { toast(`❌ Video clip যোগ হয়নি: ${error.message}`); }
+}
+function syncClipTimeline() {
+  const wasAtDuration = P.edit.end >= P.duration - 0.01;
+  P.duration = projectDuration();
+  P.edit.start = clamp(P.edit.start, 0, Math.max(0, P.duration - 0.5));
+  P.edit.end = wasAtDuration ? P.duration : clamp(P.edit.end, P.edit.start + 0.5, P.duration);
+  const entries = clipLayout();
+  for (const layer of P.layers) {
+    if (!layer.clipId || layer.clipSourceStart == null) continue;
+    const entry = entries.find((item) => item.clip.id === layer.clipId);
+    if (!entry) continue;
+    layer.timelineHidden = layer.clipSourceEnd <= entry.clip.in || layer.clipSourceStart >= entry.clip.out;
+    layer.start = clamp(entry.start + layer.clipSourceStart - entry.clip.in, entry.start, entry.end);
+    layer.end = layer.timelineHidden
+      ? layer.start
+      : clamp(entry.start + layer.clipSourceEnd - entry.clip.in, layer.start, entry.end);
+  }
+  for (const word of P.lines.flat()) {
+    if (!word.clipId || word.sourceS == null) continue;
+    const entry = entries.find((item) => item.clip.id === word.clipId);
+    if (!entry) continue;
+    word.s = entry.start + word.sourceS - entry.clip.in;
+    word.e = Math.min(entry.end, entry.start + word.sourceE - entry.clip.in);
+  }
+  P.lines = P.lines.map((line) => line.filter((word) => {
+    if (!word.clipId || word.sourceS == null) return true;
+    const clip = P.clips.find((item) => item.id === word.clipId);
+    return clip && word.sourceS >= clip.in && word.sourceS < clip.out;
+  })).filter((line) => line.length);
+}
 function ratio() {
   const r = P?.edit.ratio;
   return r && r !== 'original' ? r.split(':').reduce((a, b) => a / b) : vid.videoWidth / vid.videoHeight || 9 / 16;
@@ -423,15 +618,33 @@ function fit() {
 }
 window.onresize = () => screen === 'editor' && fit();
 vid.onloadedmetadata = async () => {
-  P.duration = vid.duration; if (!P.restored) P.edit.end = vid.duration;
+  if (!P) return;
+  const clip = P.clips?.[P.activeClipIndex];
+  if (clip) {
+    P.loadedClipId = clip.id;
+    clip.sourceDuration = vid.duration;
+    clip.out = Math.min(clip.out, vid.duration);
+    syncClipTimeline();
+    if (!P.restored) P.edit.end = P.duration;
+    if (P.pendingClipSeek) {
+      const { time, resume } = P.pendingClipSeek;
+      P.pendingClipSeek = null;
+      const entry = clipLayout()[P.activeClipIndex];
+      vid.currentTime = clip.in + time - entry.start;
+      if (resume) vid.play().catch(() => {});
+    }
+  } else {
+    P.duration = vid.duration; if (!P.restored) P.edit.end = vid.duration;
+  }
   fit(); drawTimeline();
-  const job = P.job, count = clamp(Math.ceil(P.duration), 6, 30);
+  const job = P.job, active = P.clips?.[P.activeClipIndex], count = clamp(Math.ceil((active?.out - active?.in || P.duration) / 2), 6, 30);
   try {
     const { frames, hasAudio } = await Media.frames({ path: P.path, count });
     if (P.job !== job) return;
-    P.hasAudio = hasAudio;
+    P.hasAudio = hasAudio || P.clips.some((item) => item.hasAudio);
+    if (active) { active.frames = frames; active.hasAudio = hasAudio; }
     if (!P.thumb) P.thumb = frames[0];
-    if (P.job === job) $('film').replaceChildren(...frames.map((f) => { const i = el('i'); i.style.backgroundImage = `url(${f})`; return i; }));
+    if (P.job === job) drawTimeline();
   } catch {}
   if (P?.job === job && P.templateAutoCaption) {
     P.templateAutoCaption = false;
@@ -441,7 +654,8 @@ vid.onloadedmetadata = async () => {
 };
 const toggle = () => {
   if (!vid.paused) return vid.pause();
-  if (vid.currentTime >= P.edit.end - 0.1 || vid.currentTime < P.edit.start) vid.currentTime = P.edit.start;
+  const time = projectTime();
+  if (time >= P.edit.end - 0.1 || time < P.edit.start) seekProjectTime(P.edit.start, false);
   vid.play();
 };
 $('play').onclick = toggle;
@@ -450,6 +664,12 @@ $('mute').innerHTML = icon('sound');
 $('mute').onclick = () => { vid.muted = !vid.muted; $('music').muted = vid.muted; $('mute').innerHTML = icon(vid.muted ? 'mute' : 'sound'); };
 vid.onplay = () => ($('play').innerHTML = icon('pause'));
 vid.onpause = () => ($('play').innerHTML = icon('play'));
+vid.onended = () => {
+  if (!P || !P.clips?.length) return;
+  const active = clipLayout()[P.activeClipIndex];
+  if (active && active.index + 1 < P.clips.length && active.end < P.edit.end - 0.02) seekProjectTime(active.end, true);
+  else stopRecording();
+};
 
 /* ---------- timeline ---------- */
 let autoScroll = -1;
@@ -468,25 +688,118 @@ function waveformPeaks(buffer) {
 }
 $('scroll').onscroll = () => {
   if (!P || !vid.paused || Math.abs($('scroll').scrollLeft - autoScroll) < 2) return;
-  vid.currentTime = clamp($('scroll').scrollLeft / PPS, 0, P.duration);
+  seekProjectTime(clamp($('scroll').scrollLeft / PPS, 0, P.duration), false);
 };
 $('scroll').ontouchstart = () => vid.pause();
 
 function drawTimeline() {
   if (!P) return;
   $('track').style.width = P.duration * PPS + 70 + 'px';
-  $('film').querySelectorAll('b').forEach((b) => b.remove());
-  for (const [a, b] of [[0, P.edit.start], [P.edit.end, P.duration]]) {
-    if (b - a < 0.05) continue;
-    const shade = el('b'); shade.style.left = a * PPS + 'px'; shade.style.width = (b - a) * PPS + 'px'; $('film').append(shade);
+  $('film').replaceChildren();
+  for (const entry of clipLayout()) {
+    const clip = entry.clip;
+    const segment = el('div', { className: `video-segment${clip.id === P.selectedClipId ? ' selected' : ''}`, role: 'button', tabindex: 0 });
+    segment.setAttribute('aria-label', `Video clip ${clip.name || entry.index + 1}, ${clock(entry.duration)}`);
+    segment.style.left = `${entry.start * PPS}px`;
+    segment.style.width = `${entry.duration * PPS}px`;
+    const allFrames = clip.frames || (clip.thumb ? [clip.thumb] : []);
+    const sourceDuration = clip.sourceDuration || clip.out;
+    const from = Math.floor(clamp(clip.in / sourceDuration, 0, 1) * allFrames.length);
+    const to = Math.max(from + 1, Math.ceil(clamp(clip.out / sourceDuration, 0, 1) * allFrames.length));
+    const frames = allFrames.slice(from, to);
+    for (const frame of frames) {
+      const image = el('i');
+      image.style.backgroundImage = `url("${frame}")`;
+      segment.append(image);
+    }
+    const name = el('span', { className: 'video-segment-name', textContent: clip.name || `Clip ${entry.index + 1}` });
+    segment.append(name);
+    const startGrip = el('button', { type: 'button', className: 'video-trim-grip start', title: 'Clip শুরু trim' });
+    const endGrip = el('button', { type: 'button', className: 'video-trim-grip end', title: 'Clip শেষ trim' });
+    startGrip.setAttribute('aria-label', 'Trim clip start');
+    endGrip.setAttribute('aria-label', 'Trim clip end');
+    segment.append(startGrip, endGrip);
+    let pointerX = 0, initialIn = 0, initialOut = 0, drag = '', moved = false;
+    segment.onpointerdown = (event) => {
+      event.preventDefault(); event.stopPropagation(); vid.pause();
+      drag = event.target === startGrip ? 'start' : event.target === endGrip ? 'end' : 'move';
+      if (drag !== 'move') captureClipOwnership();
+      pointerX = event.clientX; initialIn = clip.in; initialOut = clip.out; moved = false;
+      segment.setPointerCapture(event.pointerId);
+    };
+    segment.onpointermove = (event) => {
+      if (!segment.hasPointerCapture(event.pointerId)) return;
+      const deltaPx = event.clientX - pointerX;
+      if (Math.abs(deltaPx) > 3) moved = true;
+      if (!moved || drag === 'move') {
+        if (moved) segment.style.transform = `translateX(${deltaPx}px)`;
+        return;
+      }
+      const seconds = deltaPx / PPS;
+      if (drag === 'start') clip.in = clamp(initialIn + seconds, 0, clip.out - 0.5);
+      else clip.out = clamp(initialOut + seconds, clip.in + 0.5, clip.sourceDuration);
+      const updated = clipLayout().find((item) => item.clip.id === clip.id);
+      segment.style.left = `${updated.start * PPS}px`;
+      segment.style.width = `${updated.duration * PPS}px`;
+    };
+    segment.onpointerup = segment.onpointercancel = (event) => {
+      if (segment.hasPointerCapture(event.pointerId)) segment.releasePointerCapture(event.pointerId);
+      segment.style.transform = '';
+      let activeRestore = null;
+      if (drag === 'move' && moved) {
+        captureClipOwnership();
+        const playhead = projectTime();
+        const activeClip = P.clips[P.activeClipIndex];
+        if (activeClip) activeRestore = { id: activeClip.id, sourceTime: vid.currentTime };
+        const scrollRect = $('scroll').getBoundingClientRect();
+        const target = clamp(($('scroll').scrollLeft + event.clientX - scrollRect.left - 70) / PPS, 0, P.duration);
+        const old = clipLayout().find((item) => item.clip.id === clip.id);
+        P.clips.splice(old.index, 1);
+        const shifted = snapProjectTime(target > old.end ? target - old.duration : target, playhead);
+        const next = clipLayout();
+        const insertAt = next.findIndex((item) => shifted < (item.start + item.end) / 2);
+        P.clips.splice(insertAt < 0 ? P.clips.length : insertAt, 0, clip);
+        P.selectedClipId = clip.id;
+      } else if (moved) P.selectedClipId = clip.id;
+      else {
+        P.selectedClipId = clip.id; P.sel = P.pick = -1;
+        const now = clipLayout().find((item) => item.clip.id === clip.id);
+        seekProjectTime(now.start + 0.01, false);
+      }
+      syncClipTimeline();
+      if (moved && drag !== 'move') {
+        P.selectedClipId = clip.id;
+        const trimmed = clipLayout().find((item) => item.clip.id === clip.id);
+        seekProjectTime(trimmed.start + 0.01, false);
+      }
+      if (activeRestore) {
+        const index = P.clips.findIndex((item) => item.id === activeRestore.id);
+        if (index >= 0) {
+          P.activeClipIndex = index;
+          const entry = clipLayout()[index];
+          seekProjectTime(entry.start + activeRestore.sourceTime - entry.clip.in, false);
+        }
+      }
+      drawTimeline();
+    };
+    segment.onkeydown = (event) => {
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        P.selectedClipId = clip.id; P.sel = P.pick = -1;
+        seekProjectTime(entry.start + 0.01, false);
+        drawTimeline();
+      }
+    };
+    $('film').append(segment);
   }
+  $('videoClipCount').textContent = `${P.clips.length} clip${P.clips.length === 1 ? '' : 's'}`;
   $('caps').replaceChildren(...P.lines.map(block));
   const tracks = P.layers.map((layer, i) => ({
     label: `${layer.type === 'image' ? 'Image' : layer.type === 'emoji' || layer.type === 'badge' ? 'Sticker' : 'Text'} ${i + 1}`,
     name: layer.type === 'image' ? 'Image overlay' : layer.text || 'Sticker',
-    start: layer.start, end: layer.end, selected: P.pick === i,
-    open: () => { P.pick = i; vid.currentTime = layer.start + 0.01; drawTimeline(); openPanel(layer.type === 'text' ? 'title' : 'sticker'); },
-  }));
+    start: layer.start, end: layer.end, selected: P.pick === i, layerIndex: i, layer, hidden: layer.timelineHidden,
+    open: () => { P.pick = i; P.sel = -1; seekProjectTime(layer.start + 0.01, false); drawTimeline(); openPanel(layer.type === 'text' ? 'title' : 'sticker'); },
+  })).filter((track) => !track.hidden);
   if (P.music) tracks.push({ label: 'Music', name: P.music.name || 'Audio track', start: P.edit.start, end: P.edit.end, audio: true, buffer: P.music.buffer, open: () => openPanel('music') });
   P.voices.forEach((voice, i) => tracks.push({
     label: `Voice ${i + 1}`, name: `Voiceover · ${voice.buffer.duration.toFixed(1)}s`, start: voice.t,
@@ -495,7 +808,7 @@ function drawTimeline() {
   $('layers').replaceChildren(...tracks.map((track) => {
     const item = el('div', { className: 'layer-track' + (track.selected ? ' selected' : '') + (track.audio ? ' audio-track' : '') });
     item.append(el('span', { className: 'layer-name', textContent: track.label }));
-    const bar = el('button', { className: 'layer-bar', type: 'button', title: track.name, 'aria-label': track.name });
+    const bar = el('div', { className: 'layer-bar', role: 'button', tabindex: 0, title: track.name, 'aria-label': `${track.label}: ${track.name}` });
     if (track.buffer) {
       const peaks = waveformPeaks(track.buffer), wave = el('canvas', { className: 'layer-waveform', width: peaks.length, height: 24, 'aria-hidden': 'true' });
       const context = wave.getContext('2d');
@@ -506,17 +819,87 @@ function drawTimeline() {
     bar.append(el('span', { className: 'layer-bar-label', textContent: track.name }));
     bar.style.left = `${track.start * PPS}px`;
     bar.style.width = `${Math.max(28, (track.end - track.start) * PPS)}px`;
-    bar.onclick = track.open;
+    if (track.layer) {
+      const layer = track.layer;
+      const startGrip = el('i', { className: 'layer-grip start', 'aria-hidden': 'true' });
+      const endGrip = el('i', { className: 'layer-grip end', 'aria-hidden': 'true' });
+      bar.append(startGrip, endGrip);
+      let pointerStart = 0, initialStart = 0, initialEnd = 0, mode = '', moved = false;
+      const place = () => {
+        bar.style.left = `${layer.start * PPS}px`;
+        bar.style.width = `${Math.max(28, (layer.end - layer.start) * PPS)}px`;
+      };
+      bar.onpointerdown = (event) => {
+        event.preventDefault(); event.stopPropagation();
+        mode = event.target === startGrip ? 'start' : event.target === endGrip ? 'end' : 'move';
+        pointerStart = event.clientX; initialStart = layer.start; initialEnd = layer.end; moved = false;
+        bar.setPointerCapture(event.pointerId);
+      };
+      bar.onpointermove = (event) => {
+        if (!bar.hasPointerCapture(event.pointerId)) return;
+        const delta = (event.clientX - pointerStart) / PPS;
+        if (Math.abs(event.clientX - pointerStart) > 2) moved = true;
+        if (!moved) return;
+        if (mode === 'move') {
+          const shift = clamp(delta, -initialStart, P.duration - initialEnd);
+          layer.start = initialStart + shift; layer.end = initialEnd + shift;
+        } else if (mode === 'start') layer.start = clamp(initialStart + delta, 0, layer.end - 0.2);
+        else layer.end = clamp(initialEnd + delta, layer.start + 0.2, P.duration);
+        place();
+      };
+      bar.onpointerup = bar.onpointercancel = (event) => {
+        if (bar.hasPointerCapture(event.pointerId)) bar.releasePointerCapture(event.pointerId);
+        if (moved) {
+          P.pick = track.layerIndex;
+          refreshLayerOwnership(layer);
+          syncClipTimeline();
+          seekProjectTime(clamp(mode === 'end' ? layer.end - 0.01 : layer.start + 0.01, P.edit.start, P.edit.end - 0.05), false);
+          drawTimeline();
+          openPanel(layer.type === 'text' ? 'title' : 'sticker');
+        } else track.open();
+      };
+      bar.onkeydown = (event) => {
+        if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
+        event.preventDefault();
+        const amount = (event.shiftKey ? 1 : 0.1) * (event.key === 'ArrowRight' ? 1 : -1);
+        layer.start = clamp(layer.start + amount, 0, layer.end - 0.2);
+        layer.end = clamp(layer.end + amount, layer.start + 0.2, P.duration);
+        place(); drawTimeline();
+      };
+    } else bar.onclick = track.open;
     item.append(bar);
     return item;
   }));
 }
+$('addVideoClip').onclick = () => { vid.pause(); openPicker('video', insertVideoClip); };
+$('deleteVideoClip').onclick = deleteSelectedVideoClip;
+$('timelineZoom').oninput = (event) => {
+  const anchor = projectTime();
+  PPS = Number(event.target.value);
+  drawTimeline();
+  $('scroll').scrollLeft = anchor * PPS;
+};
+let pinchZoom = null;
+$('scroll').addEventListener('touchstart', (event) => {
+  if (event.touches.length !== 2) return;
+  const distance = Math.hypot(event.touches[0].clientX - event.touches[1].clientX, event.touches[0].clientY - event.touches[1].clientY);
+  pinchZoom = { distance, pps: PPS, anchor: projectTime() };
+}, { passive: true });
+$('scroll').addEventListener('touchmove', (event) => {
+  if (!pinchZoom || event.touches.length !== 2) return;
+  const distance = Math.hypot(event.touches[0].clientX - event.touches[1].clientX, event.touches[0].clientY - event.touches[1].clientY);
+  PPS = clamp(pinchZoom.pps * distance / pinchZoom.distance, 30, 140);
+  $('timelineZoom').value = String(Math.round(PPS / 5) * 5);
+  drawTimeline();
+  $('scroll').scrollLeft = pinchZoom.anchor * PPS;
+}, { passive: true });
+for (const event of ['touchend', 'touchcancel']) $('scroll').addEventListener(event, () => { pinchZoom = null; }, { passive: true });
 function block(line, i) {
   const [s, e] = span(line);
   const n = el('div', { className: 'block' + (i === P.sel ? ' sel' : ''), textContent: line.map((w) => w.w).join(' ') });
   const place = () => { const [a, b] = span(P.lines[i]); n.style.left = a * PPS + 'px'; n.style.width = Math.max((b - a) * PPS - 2, 14) + 'px'; };
   place();
-  if (i !== P.sel) { n.onclick = () => { P.sel = i; vid.currentTime = s + 0.01; drawTimeline(); }; return n; }
+  if (i !== P.sel) { n.onclick = () => { P.sel = i; P.pick = -1; seekProjectTime(s + 0.01, false); drawTimeline(); }; return n; }
   n.append(el('div', { className: 'h l' }), el('div', { className: 'h r' }));
   n.onpointerdown = (down) => {
     const mode = down.target.classList.contains('l') ? 'l' : down.target.classList.contains('r') ? 'r' : 'move';
@@ -533,7 +916,12 @@ function block(line, i) {
       P.lines[i] = base.map((w) => ({ ...w, s: a + (w.s - from) * k, e: a + (w.e - from) * k }));
       place();
     };
-    n.onpointerup = n.onpointercancel = () => (n.onpointermove = null);
+    n.onpointerup = n.onpointercancel = () => {
+      n.onpointermove = null;
+      refreshWordOwnership(P.lines[i]);
+      drawTimeline();
+      if (panel === 'text') openPanel('text');
+    };
   };
   return n;
 }
@@ -620,11 +1008,18 @@ function syncAudio(t) {
 function frame() {
   requestAnimationFrame(frame);
   if (!P || screen !== 'editor' || task) return; // export চলার সময় প্রিভিউ থামে
-  const t = vid.currentTime, now = performance.now();
+  const t = projectTime(), now = performance.now();
   if (!vid.paused && now - drawn < 32) return; // চলার সময় ৩০fps যথেষ্ট
   drawn = now;
   if (!vid.paused) {
-    if (t >= P.edit.end) { vid.pause(); stopRecording(); }
+    if (t >= P.edit.end - 0.02) { vid.pause(); stopRecording(); }
+    else {
+      const active = clipLayout()[P.activeClipIndex];
+      if (active && vid.currentTime >= active.clip.out - 0.03) {
+        if (active.index + 1 < P.clips.length) seekProjectTime(active.end, true);
+        else { vid.pause(); stopRecording(); }
+      }
+    }
     autoScroll = t * PPS; $('scroll').scrollLeft = autoScroll;
   }
   $('time').textContent = `${clock(t)} / ${clock(P.duration)}`;
@@ -644,7 +1039,7 @@ function frame() {
   vctx.clearRect(0, 0, w, h);
   boxes = [];
   drawVignette(vctx, w, h);
-  P.layers.forEach((l, i) => { if (t >= l.start && t <= l.end) boxes.push({ ...drawLayer(vctx, l, w, h), target: i }); });
+  P.layers.forEach((l, i) => { if (!l.timelineHidden && t >= l.start && t <= l.end) boxes.push({ ...drawLayer(vctx, l, w, h), target: i }); });
   const line = P.lines.find((l) => t >= l[0].s && t <= l[l.length - 1].e);
   if (line) boxes.push({ ...drawCaption(vctx, style, line, t, style.x * w, style.y * h, w, h), target: 'cap' });
   if (!unlocked()) boxes.push({ ...drawMark(vctx, w, h, P.wm), target: 'wm' });
@@ -711,17 +1106,61 @@ function retext(i, text) {
   const old = P.lines[i], t = text.trim().split(/\s+/).filter(Boolean), [a, b] = span(old), step = (b - a) / (t.length || 1);
   if (!t.length) P.lines.splice(i, 1);
   else P.lines[i] = t.map((w, j) => (t.length === old.length ? { ...old[j], w } : { w, s: a + j * step, e: a + (j + 1) * step }));
+  if (P.lines[i]) refreshWordOwnership(P.lines[i]);
   P.sel = -1; drawTimeline();
 }
 function addLine() {
-  const t = vid.currentTime;
+  const t = projectTime();
+  const entry = clipLayout().find((item) => t >= item.start && t < item.end);
   let i = P.lines.findIndex((l) => l[0].s > t);
   if (i < 0) i = P.lines.length;
-  const end = Math.min(t + 2, P.lines[i]?.[0].s ?? P.duration);
+  const end = Math.min(t + 2, entry?.end ?? P.duration, P.lines[i]?.[0].s ?? P.duration);
   if (end - t < 0.3 || (i && span(P.lines[i - 1])[1] > t)) return toast('ফাঁকা জায়গায় playhead রাখুন');
-  P.lines.splice(i, 0, [{ w: 'নতুন', s: t, e: end }]);
+  const word = { w: 'নতুন', s: t, e: end };
+  if (entry) Object.assign(word, {
+    clipId: entry.clip.id,
+    sourceS: entry.clip.in + t - entry.start,
+    sourceE: entry.clip.in + end - entry.start,
+  });
+  P.lines.splice(i, 0, [word]);
   P.sel = i; drawTimeline(); openPanel('text');
 }
+function splitAtPlayhead() {
+  const time = projectTime();
+  if (P.sel >= 0 && P.lines[P.sel]) {
+    const line = P.lines[P.sel];
+    const split = line.findIndex((word, index) => index > 0 && word.s >= time);
+    if (split < 1 || split >= line.length) return toast('Caption-এর দুই শব্দের মাঝখানে playhead রেখে split করুন');
+    P.lines.splice(P.sel, 1, line.slice(0, split), line.slice(split));
+    P.sel++;
+    drawTimeline(); openPanel('text');
+    return;
+  }
+  const layer = P.layers[P.pick];
+  if (layer && time > layer.start + 0.2 && time < layer.end - 0.2) {
+    const second = { ...layer, start: time };
+    if (layer.clipId) {
+      const entry = clipLayout().find((item) => item.clip.id === layer.clipId);
+      if (entry) {
+        second.clipSourceStart = entry.clip.in + time - entry.start;
+        layer.clipSourceEnd = second.clipSourceStart;
+      }
+    }
+    layer.end = time;
+    P.layers.splice(P.pick + 1, 0, second);
+    P.pick++;
+    drawTimeline(); openPanel(layer.type === 'text' ? 'title' : 'sticker');
+    return;
+  }
+  const clip = P.clips.find((item) => item.id === P.selectedClipId)
+    || clipLayout().find((entry) => time >= entry.start && time < entry.end)?.clip;
+  if (clip && splitVideoClip(clip, time)) {
+    seekProjectTime(time, false);
+    return;
+  }
+  toast('Playhead-এ split করার মতো video clip, caption বা text/sticker select করুন');
+}
+$('splitItem').onclick = splitAtPlayhead;
 
 const chips = (options, current, pick) => el('div', { className: 'chips' }, ...Object.entries(options).map(([v, label]) =>
   el('button', { textContent: label, className: String(v) === String(current) ? 'on' : '', onclick: () => { pick(v); applyLook(); openPanel(panel); } })));
@@ -757,8 +1196,16 @@ const colorRow = (label, value, set) => el('div', { className: 'row' }, el('span
   })));
 
 function addLayer(layer) {
-  const t = vid.currentTime;
-  P.layers.push({ x: 0.5, y: 0.3, start: t < P.edit.end - 0.5 ? t : P.edit.start, end: P.edit.end, ...layer });
+  const t = projectTime();
+  const start = t < P.edit.end - 0.5 ? t : P.edit.start;
+  const entry = clipLayout().find((item) => t >= item.start && t < item.end) || clipLayout().at(-1);
+  const end = entry ? Math.min(P.edit.end, entry.end) : P.edit.end;
+  const attached = entry ? {
+    clipId: entry.clip.id,
+    clipOffsetStart: Math.max(0, start - entry.start),
+    clipOffsetEnd: Math.max(0.2, end - entry.start),
+  } : {};
+  P.layers.push({ x: 0.5, y: 0.3, start, end, ...attached, ...layer });
   P.pick = P.layers.length - 1;
   drawTimeline();
 }
@@ -768,15 +1215,15 @@ function layerControls(types) {
   if (!types.includes(P.layers[P.pick]?.type)) P.pick = list[list.length - 1][1];
   const l = P.layers[P.pick], name = (x) => (x.type === 'image' ? 'ছবি' : x.type === 'badge' ? BADGES[x.text][0] : x.text.slice(0, 12) || '…');
   return [
-    el('div', { className: 'chips' }, ...list.map(([x, i]) => el('button', { textContent: name(x), className: i === P.pick ? 'on' : '', onclick: () => { P.pick = i; vid.currentTime = x.start + 0.01; drawTimeline(); redo(); } }))),
+    el('div', { className: 'chips' }, ...list.map(([x, i]) => el('button', { textContent: name(x), className: i === P.pick ? 'on' : '', onclick: () => { P.pick = i; seekProjectTime(x.start + 0.01, false); drawTimeline(); redo(); } }))),
     ...(l.type === 'text' ? [
       el('div', { className: 'line' }, el('input', { type: 'text', value: l.text, oninput: (e) => (l.text = e.target.value), onchange: redo })),
       el('div', { className: 'chips' }, ...Object.entries({ ...FONTS, ...Object.fromEntries(fontLibrary.map((font) => [font.family, font.name])) }).map(([k, v]) => el('button', { textContent: v, className: l.font === k ? 'on' : '', onclick: () => { l.font = k; redo(); } }))),
       colorRow('রং', l.color, (c) => (l.color = c)), colorRow('পটভূমি', l.bg, (c) => (l.bg = c)),
     ] : []),
     slider('সাইজ', l.size, 4, l.type === 'image' ? 90 : 30, 0.5, (v) => (l.size = v)),
-    slider('শুরু', l.start, 0, P.duration, 0.1, (v) => { l.start = Math.min(v, l.end - 0.2); vid.currentTime = l.start + 0.01; drawTimeline(); }),
-    slider('শেষ', l.end, 0, P.duration, 0.1, (v) => { l.end = Math.max(v, l.start + 0.2); vid.currentTime = l.end - 0.01; drawTimeline(); }),
+    slider('শুরু', l.start, 0, P.duration, 0.1, (v) => { l.start = Math.min(v, l.end - 0.2); refreshLayerOwnership(l); syncClipTimeline(); seekProjectTime(l.start + 0.01, false); drawTimeline(); }),
+    slider('শেষ', l.end, 0, P.duration, 0.1, (v) => { l.end = Math.max(v, l.start + 0.2); refreshLayerOwnership(l); syncClipTimeline(); seekProjectTime(l.end - 0.01, false); drawTimeline(); }),
     ghost('এটা সরান', () => { P.layers.splice(P.pick, 1); P.pick = -1; drawTimeline(); redo(); }),
   ];
 }
@@ -796,7 +1243,7 @@ const PANELS = {
     ghost('+ এই সময়ে caption যোগ', addLine),
     slider('লাইনে শব্দ', style.per, 1, 8, 1, (v) => { style.per = v; regroup(); }),
     ...P.lines.map((l, i) => el('div', { className: 'line' }, el('small', { textContent: clock(l[0].s) }),
-      el('input', { type: 'text', value: l.map((w) => w.w).join(' '), onfocus: () => (vid.currentTime = l[0].s + 0.01), onchange: (e) => { retext(i, e.target.value); openPanel('text'); } }))),
+      el('input', { type: 'text', value: l.map((w) => w.w).join(' '), onfocus: () => seekProjectTime(l[0].s + 0.01, false), onchange: (e) => { retext(i, e.target.value); openPanel('text'); } }))),
   ],
   style: () => [
     ghost('এই style-টি Custom Template হিসেবে save করুন', openSaveTemplate),
@@ -856,13 +1303,13 @@ const PANELS = {
   ],
   trans: () => [
     dim('এই project-এর একমাত্র video clip-এ transition পুরো clip-জুড়ে প্রযোজ্য।'),
-    dim('শুরুতে'), chips({ none: 'নেই', black: 'Fade (কালো)', white: 'Flash (সাদা)', zoom: 'Zoom in' }, P.edit.intro, (v) => { P.edit.intro = v; vid.currentTime = P.edit.start; vid.play(); }),
-    dim('শেষে'), chips({ none: 'নেই', black: 'Fade (কালো)', white: 'Fade (সাদা)' }, P.edit.outro, (v) => { P.edit.outro = v; vid.currentTime = Math.max(P.edit.start, P.edit.end - 1.2); vid.play(); }),
+    dim('শুরুতে'), chips({ none: 'নেই', black: 'Fade (কালো)', white: 'Flash (সাদা)', zoom: 'Zoom in' }, P.edit.intro, (v) => { P.edit.intro = v; seekProjectTime(P.edit.start); vid.play(); }),
+    dim('শেষে'), chips({ none: 'নেই', black: 'Fade (কালো)', white: 'Fade (সাদা)' }, P.edit.outro, (v) => { P.edit.outro = v; seekProjectTime(Math.max(P.edit.start, P.edit.end - 1.2)); vid.play(); }),
   ],
   trim: () => [
     dim(`রাখা হবে: ${clock(P.edit.start)} – ${clock(P.edit.end)}`),
-    slider('শুরু', P.edit.start, 0, P.duration, 0.1, (v) => { P.edit.start = Math.min(v, P.edit.end - 1); vid.currentTime = P.edit.start; drawTimeline(); }),
-    slider('শেষ', P.edit.end, 0, P.duration, 0.1, (v) => { P.edit.end = Math.max(v, P.edit.start + 1); vid.currentTime = P.edit.end; drawTimeline(); }),
+    slider('শুরু', P.edit.start, 0, P.duration, 0.1, (v) => { P.edit.start = Math.min(v, P.edit.end - 1); seekProjectTime(P.edit.start, false); drawTimeline(); }),
+    slider('শেষ', P.edit.end, 0, P.duration, 0.1, (v) => { P.edit.end = Math.max(v, P.edit.start + 1); seekProjectTime(P.edit.end - 0.01, false); drawTimeline(); }),
   ],
   speed: () => [
     chips({ 0.5: '0.5x', 0.75: '0.75x', 1: '1x', 1.25: '1.25x', 1.5: '1.5x', 2: '2x' }, P.edit.speed, (v) => (P.edit.speed = +v)),
@@ -1017,24 +1464,43 @@ async function generateCaptionRun(me, check, choice) {
   dlog(`Caption run শুরু · ${choice.engine} Server ${choice.server} · ভাষা ${choice.lang}`);
   progress('প্রস্তুত হচ্ছে', null);
   const { path: dir } = check(await Media.ensureDir({ name: `audio-${P.job}` }));
-  const lang = choice.lang, words = [];
-  const count = Math.max(1, Math.ceil((P.duration - 0.3) / CHUNK));
-  for (let i = 0; i < count; i++) {
-    progress(`Caption তৈরি হচ্ছে (${i + 1}/${count})`, (i / count) * 100);
-    const offset = i * CHUNK;
-    me.nativeId = newId();
-    dlog(`অংশ ${i + 1}/${count}: অডিও বের করা শুরু`);
-    const { path } = check(await Media.extractAudio({
-      id: me.nativeId, src: P.path, dir, name: `a${i}.m4a`,
-      startMs: offset * 1000, endMs: Math.round(Math.min(P.duration, offset + CHUNK) * 1000),
-    }));
-    me.nativeId = null;
-    const blob = check(await (await fetch(Cap.convertFileSrc(path))).blob());
-    dlog(`অডিও ${Math.round(blob.size / 1024)} KB, server-এ পাঠানো হচ্ছে`);
-    progress(`AI শুনছে (${i + 1}/${count})`, ((i + 0.5) / count) * 100);
-    const d = check(await transcribeChunk(blob, lang, choice));
-    for (const w of d.words || []) words.push({ w: w.w, s: +(w.s + offset).toFixed(2), e: +(w.e + offset).toFixed(2) });
-    dlog(`অংশ ${i + 1}/${count} সম্পন্ন · ${d.words?.length ?? 0}টি শব্দ`);
+  const lang = choice.lang, words = [], entries = clipLayout();
+  const totalChunks = entries.filter((entry) => entry.clip.hasAudio !== false)
+    .reduce((sum, entry) => sum + Math.max(1, Math.ceil(entry.duration / CHUNK)), 0);
+  if (!totalChunks) throw new Error('কোনো video clip-এ audio track নেই');
+  let chunkIndex = 0;
+  for (const entry of entries) {
+    if (entry.clip.hasAudio === false) {
+      dlog(`Clip ${entry.index + 1} বাদ · audio track নেই`);
+      continue;
+    }
+    const count = Math.max(1, Math.ceil(entry.duration / CHUNK));
+    for (let i = 0; i < count; i++) {
+      check();
+      progress(`Caption তৈরি হচ্ছে (${chunkIndex + 1}/${totalChunks})`, (chunkIndex / totalChunks) * 100);
+      const offset = i * CHUNK, chunkEnd = Math.min(entry.duration, offset + CHUNK);
+      me.nativeId = newId();
+      dlog(`Clip ${entry.index + 1}, অংশ ${i + 1}/${count}: audio extract শুরু`);
+      const { path } = check(await Media.extractAudio({
+        id: me.nativeId, src: entry.clip.path, dir, name: `a${chunkIndex}.m4a`,
+        startMs: Math.round((entry.clip.in + offset) * 1000),
+        endMs: Math.round((entry.clip.in + chunkEnd) * 1000),
+      }));
+      me.nativeId = null;
+      const blob = check(await (await fetch(Cap.convertFileSrc(path))).blob());
+      dlog(`অডিও ${Math.round(blob.size / 1024)} KB, server-এ পাঠানো হচ্ছে`);
+      progress(`AI শুনছে (${chunkIndex + 1}/${totalChunks})`, ((chunkIndex + 0.5) / totalChunks) * 100);
+      const result = check(await transcribeChunk(blob, lang, choice));
+      for (const word of result.words || []) {
+        const sourceS = entry.clip.in + offset + word.s, sourceE = entry.clip.in + offset + word.e;
+        words.push({
+          w: word.w, clipId: entry.clip.id, sourceS: +sourceS.toFixed(2), sourceE: +sourceE.toFixed(2),
+          s: +(entry.start + offset + word.s).toFixed(2), e: +(entry.start + offset + word.e).toFixed(2),
+        });
+      }
+      dlog(`Clip ${entry.index + 1}, অংশ ${i + 1}/${count} সম্পন্ন · ${result.words?.length ?? 0}টি শব্দ`);
+      chunkIndex++;
+    }
   }
   if (!words.length) throw new Error('কোনো কথা পাওয়া যায়নি');
   P.lines = [words];
@@ -1130,8 +1596,8 @@ async function startRecording() {
   try {
     const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
     if (project !== P || screen !== 'editor') { stream.getTracks().forEach((x) => x.stop()); recording = false; return; }
-    if (vid.currentTime >= P.edit.end - 0.3) vid.currentTime = P.edit.start;
-    const t = Math.max(vid.currentTime, P.edit.start), chunks = [];
+    if (projectTime() >= P.edit.end - 0.3) seekProjectTime(P.edit.start, false);
+    const t = Math.max(projectTime(), P.edit.start), chunks = [];
     recorder = new MediaRecorder(stream);
     recorder.ondataavailable = (e) => chunks.push(e.data);
     recorder.onstop = async () => {
@@ -1177,7 +1643,7 @@ async function layerCues(dir, width, height, start, end, check) {
     const mid = (points[i] + points[i + 1]) / 2;
     ctx.clearRect(0, 0, width, height);
     drawVignette(ctx, width, height);
-    const on = P.layers.filter((l) => mid >= l.start && mid <= l.end);
+    const on = P.layers.filter((l) => !l.timelineHidden && mid >= l.start && mid <= l.end);
     for (const l of on) drawLayer(ctx, l, width, height);
     if (!on.length && !(P.edit.adjust.vignette > 0)) continue;
     cues.push({ s: Math.round((points[i] - start) * 1000), e: Math.round((points[i + 1] - start) * 1000), path: check(await savePng(canvas, dir, `l${i}.png`)) });
@@ -1213,6 +1679,17 @@ async function captionCues(dir, width, height, start, end, check) {
   // strip-এর কেন্দ্র frame-এর কোথায় বসবে (-1..1, ওপর = +1)
   return { cues, blank, x: style.x * 2 - 1, y: 1 - style.y * 2 };
 }
+function trackForClip(track, clipStart, clipEnd, editStart) {
+  if (!track) return null;
+  const shift = (clipStart - editStart) * 1000, limit = (clipEnd - clipStart) * 1000;
+  return {
+    ...track,
+    cues: track.cues.flatMap((cue) => {
+      const s = Math.max(shift, cue.s), e = Math.min(shift + limit, cue.e);
+      return e > s ? [{ ...cue, s: Math.round(s - shift), e: Math.round(e - shift) }] : [];
+    }),
+  };
+}
 
 /** music/voiceover থাকলে পুরো audio এখানেই মিশিয়ে WAV বানায় */
 async function buildAudio(me, dir, start, end, check) {
@@ -1222,15 +1699,28 @@ async function buildAudio(me, dir, start, end, check) {
     .filter((v) => v.at + v.buffer.duration > 0 && v.at < length);
   if (!P.music && !voices.length) return '';
   progress('Audio মেশানো হচ্ছে', null);
-  let original = null;
-  if (P.hasAudio && volume > 0) {
-    me.nativeId = newId();
-    const { path } = check(await Media.extractAudio({ id: me.nativeId, src: P.path, dir, name: 'orig.m4a', hq: true, speed, startMs: Math.round(start * 1000), endMs: Math.round(end * 1000) }));
-    me.nativeId = null;
-    original = { buffer: check(await decodeAudio(await (await fetch(Cap.convertFileSrc(path))).arrayBuffer())), volume };
+  const original = { segments: [] };
+  if (volume > 0) {
+    for (const entry of clipLayout()) {
+      if (entry.clip.hasAudio === false) continue;
+      const from = Math.max(start, entry.start), to = Math.min(end, entry.end);
+      if (to <= from) continue;
+      me.nativeId = newId();
+      const sourceStart = entry.clip.in + from - entry.start, sourceEnd = entry.clip.in + to - entry.start;
+      const { path } = check(await Media.extractAudio({
+        id: me.nativeId, src: entry.clip.path, dir, name: `orig-${entry.index}.m4a`, hq: true, speed,
+        startMs: Math.round(sourceStart * 1000), endMs: Math.round(sourceEnd * 1000),
+      }));
+      me.nativeId = null;
+      original.segments.push({
+        buffer: check(await decodeAudio(await (await fetch(Cap.convertFileSrc(path))).arrayBuffer())),
+        at: (from - start) / speed, volume,
+      });
+    }
   }
+  if (!original.segments.length) original.segments = null;
   const talk = [...P.lines.map((l) => [(l[0].s - start) / speed, (l[l.length - 1].e - start) / speed]), ...voices.map((v) => [v.at, v.at + v.buffer.duration])];
-  const mixed = check(await mixAudio({ length, original, voices, music: P.music && { ...P.music, talk } }));
+  const mixed = check(await mixAudio({ length, original: original.segments ? original : null, voices, music: P.music && { ...P.music, talk } }));
   let out = '', append = false;
   for (const chunk of wavChunks(mixed)) {
     out = check(await Media.writeBytes({ dir, name: 'mix.wav', base64: await base64Of(chunk), append })).path;
@@ -1259,12 +1749,27 @@ $('exportStart').onclick = () => {
   const layers = await layerCues(dir, width, height, start, end, check);
   const captions = await captionCues(dir, width, height, start, end, check);
   const mark = unlocked() ? null : await markCues(dir, width, height, start, end, check);
+  const renderClips = clipLayout().flatMap((entry, index, entries) => {
+    const from = Math.max(start, entry.start), to = Math.min(end, entry.end);
+    if (to <= from) return [];
+    return [{
+      src: entry.clip.path,
+      startMs: Math.round((entry.clip.in + from - entry.start) * 1000),
+      endMs: Math.round((entry.clip.in + to - entry.start) * 1000),
+      layers: trackForClip(layers, from, to, start),
+      captions: trackForClip(captions, from, to, start),
+      mark: trackForClip(mark, from, to, start),
+      intro: from <= start + 0.001 ? P.edit.intro : 'none',
+      outro: to >= end - 0.001 ? P.edit.outro : 'none',
+    }];
+  });
+  if (!renderClips.length) throw new Error('Export করার মতো video clip নেই');
   const { path: dst } = check(await Media.ensurePath({ dir, name: 'out.mp4' }));
 
   progress('Render হচ্ছে', 0);
   me.nativeId = newId();
   check(await Media.render({
-    id: me.nativeId, src: P.path, dst, width, height, fps: +$('fps').value,
+    id: me.nativeId, src: P.path, clips: renderClips, dst, width, height, fps: +$('fps').value,
     startMs: Math.round(start * 1000), endMs: Math.round(end * 1000),
     speed: P.edit.speed, volume: P.edit.volume, matrix: columnMajor(gradeMatrix(P.edit)),
     intro: P.edit.intro, outro: P.edit.outro, introMs: INTRO_SEC * 1000, outroMs: OUTRO_SEC * 1000,

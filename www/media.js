@@ -109,7 +109,8 @@ async function mixAudio({ length, original, music, voices }) {
     src.start(Math.max(0, at), Math.max(0, -at));
     return g.gain;
   };
-  if (original) play(original.buffer, 0, original.volume);
+  if (original?.buffer) play(original.buffer, 0, original.volume);
+  for (const segment of original?.segments || []) play(segment.buffer, segment.at, segment.volume);
   for (const v of voices) if (v.at < length) play(v.buffer, v.at, v.volume);
   if (music) {
     const g = play(music.buffer, 0, music.volume, true);

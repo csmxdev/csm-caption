@@ -1,7 +1,12 @@
 // draft save, undo/redo, export option, admin panel
 const dbp = new Promise((ok, no) => { const r = indexedDB.open('csm', 1); r.onupgradeneeded = () => r.result.createObjectStore('d', { keyPath: 'job' }); r.onsuccess = () => ok(r.result); r.onerror = no; });
 const tx = async (mode, fn) => { const db = await dbp; return new Promise((ok, no) => { const t = db.transaction('d', mode), r = fn(t.objectStore('d')); t.oncomplete = () => ok(r.result); t.onerror = no; }); };
-const state = () => ({ lines: P.lines, edit: P.edit, style, layers: P.layers.map(({ img, ...l }) => (img ? { ...l, src: img.src } : l)) });
+const state = () => ({
+  lines: P.lines, edit: P.edit, style,
+  clips: P.clips?.map(({ frames, ...clip }) => ({ ...clip, local: clip.path })) || [],
+  selectedClipId: P.selectedClipId, activeClipIndex: P.activeClipIndex,
+  layers: P.layers.map(({ img, ...l }) => (img ? { ...l, src: img.src } : l)),
+});
 const layersFrom = (list) => Promise.all(list.map(async ({ src, ...l }) => { if (src) { l.img = new Image(); l.img.src = src; await l.img.decode(); } return l; }));
 
 let undo = [], redos = [], seen = '', last = '', job_ = '', saved = '';
@@ -10,7 +15,7 @@ function save(force) {
   const key = JSON.stringify([state(), P.music && [P.music.name, P.music.volume, P.music.duck], P.voices.map((v) => [v.t, v.volume]), P.fontId]);
   if (key === saved && force !== true) return;
   saved = key;
-  tx('readwrite', (s) => s.put({ job: P.job, at: Date.now(), uri: P.uri, local: P.local, name: P.name, thumb: P.thumb, duration: P.duration, wm: P.wm, pos: vid.currentTime, templateId: P.templateId || '', templateName: P.templateName || '', ...JSON.parse(JSON.stringify(state())),
+  tx('readwrite', (s) => s.put({ job: P.job, at: Date.now(), uri: P.uri, local: P.local, name: P.name, thumb: P.thumb, duration: P.duration, wm: P.wm, pos: projectTime(), templateId: P.templateId || '', templateName: P.templateName || '', ...JSON.parse(JSON.stringify(state())),
     music: P.music && { blob: P.music.blob, name: P.music.name, volume: P.music.volume, duck: P.music.duck },
     voices: P.voices.map(({ t, volume, blob }) => ({ t, volume, blob })), font: P.fontBlob && { blob: P.fontBlob, id: P.fontId, name: P.fontName } })).catch(() => { saved = ''; toast('Draft save হয়নি'); });
 }
@@ -18,7 +23,7 @@ function tick() {
   if (!P || P.loading || task || grab || !vid.paused || screen !== 'editor') return;
   if (P.job !== job_) { job_ = P.job; undo = []; redos = []; last = seen = JSON.stringify(state()); }
   const now = JSON.stringify(state());
-  if (now !== last && now === seen) { undo.push(last); if (undo.length > 20) undo.shift(); redos = []; last = now; }
+  if (now !== last && now === seen) { undo.push(last); if (undo.length > 50) undo.shift(); redos = []; last = now; }
   seen = now; save();
 }
 setInterval(tick, 700);
@@ -31,7 +36,17 @@ async function travel(from, to) {
   if (!from().length) return;
   to().push(last); last = seen = from().pop();
   const s = JSON.parse(last);
+  const playhead = projectTime();
   P.lines = s.lines; P.edit = s.edit; Object.assign(style, s.style); P.layers = await layersFrom(s.layers); P.sel = P.pick = -1;
+  if (s.clips?.length) {
+    P.clips = s.clips;
+    P.selectedClipId = s.selectedClipId || P.clips[0].id;
+    P.activeClipIndex = Math.max(0, Math.min(s.activeClipIndex || 0, P.clips.length - 1));
+    captureClipOwnership();
+    syncClipTimeline();
+    const time = Math.min(playhead, P.duration - 0.01);
+    seekProjectTime(time, false);
+  }
   applyLook(); fit(); drawTimeline(); if (panel) openPanel(panel);
 }
 const select = (id, opts, def) => { const n = el('select', { id }, ...opts.map(([v, t]) => el('option', { value: v, textContent: t }))); n.value = store.get(id) || def; n.onchange = () => store.set(id, n.value); return n; };
@@ -105,10 +120,15 @@ let busy = false;
 async function upload(d) {
   if (busy) return; busy = true;
   try {
+    if (d.clips?.length > 1) throw new Error('Cloud backup এখন single-video draft-এর জন্য। Multi-clip project ফোনে auto-save হচ্ছে।');
     setTransfer(`Preparing ${d.name || 'project'} upload`, 0);
     const path = d.local || (await Media.open({ uri: d.uri, slot: 'video' })).path;
     const video = await blobOf(Cap.convertFileSrc(path));
-    const data = new Blob([JSON.stringify(await pack({ ...d, local: '' }, dataUrl))]);
+    const portable = {
+      ...d, local: '',
+      clips: d.clips?.map(({ path: _path, local: _local, src: _src, ...clip }) => clip),
+    };
+    const data = new Blob([JSON.stringify(await pack(portable, dataUrl))]);
     if (data.size > 10e6) throw new Error('গান/voice মিলে ১০MB-এর বেশি, backup হবে না');
     const sign = await cloud({ op: 'sign', job: d.job, bytes: video.size + data.size });
     const uploads = [['video', video], ['raw', data]];
@@ -163,7 +183,10 @@ async function download(job, item) {
     await Media.ensureDir({ name: dir });
     let out;
     for (let i = 0; i < video.size; i += 1 << 19) out = await Media.writeBytes({ dir, name: 'video.mp4', base64: await base64Of(video.slice(i, i + (1 << 19))), append: i > 0 });
-    await tx('readwrite', (s) => s.put({ ...d, local: out.path, at: Date.now() }));
+    const restoredClips = d.clips?.map((clip, index) => ({
+      ...clip, local: index === 0 ? out.path : clip.local, path: index === 0 ? out.path : clip.path,
+    }));
+    await tx('readwrite', (s) => s.put({ ...d, clips: restoredClips, local: out.path, at: Date.now() }));
     setTransfer('Download complete', 100); toast('নামানো হয়েছে ✅'); listDrafts();
   } catch (e) { setTransfer(`Download failed · ${e.message}`); toast('❌ ' + e.message); }
   finally { busy = false; setTimeout(() => (transferStatus.hidden = true), 3500); }
@@ -171,9 +194,26 @@ async function download(job, item) {
 
 async function openDraft(d) {
   try {
-    const path = d.local || (await Media.open({ uri: d.uri, slot: 'video' })).path;
+    const clips = d.clips?.length ? await Promise.all(d.clips.map(async (clip, index) => {
+      const path = clip.local || clip.path || (index === 0 && d.local) || (await Media.open({ uri: clip.uri || d.uri, slot: 'video' })).path;
+      return { ...clip, path, src: Cap.convertFileSrc(path), sourceDuration: clip.sourceDuration || clip.out };
+    })) : (() => null)();
+    const legacyPath = clips ? null : d.local || (await Media.open({ uri: d.uri, slot: 'video' })).path;
+    const restoredClips = clips || [{
+      id: newId(), uri: d.uri, path: legacyPath, src: Cap.convertFileSrc(legacyPath), name: d.name,
+      sourceDuration: d.duration, in: 0, out: d.duration,
+    }];
+    const activeClipIndex = Math.max(0, Math.min(d.activeClipIndex || 0, restoredClips.length - 1));
+    const activeClip = restoredClips[activeClipIndex];
     const layers = await layersFrom(d.layers);
-    P = { ...d, path, src: Cap.convertFileSrc(path), layers, sel: -1, pick: -1, hasAudio: true, music: null, voices: [], fontId: null, restored: true, loading: true };
+    P = {
+      ...d, clips: restoredClips, activeClipIndex, selectedClipId: d.selectedClipId || activeClip.id,
+      path: activeClip.path, src: activeClip.src, loadedClipId: activeClip.id,
+      duration: restoredClips.reduce((sum, clip) => sum + clip.out - clip.in, 0),
+      layers, sel: -1, pick: -1, hasAudio: true, music: null, voices: [], fontId: null, restored: true, loading: true,
+    };
+    captureClipOwnership();
+    syncClipTimeline();
     Object.assign(style, d.style); $('music').removeAttribute('src');
     if (d.music) { P.music = { ...d.music, buffer: await decodeAudio(await d.music.blob.arrayBuffer()) }; $('music').src = URL.createObjectURL(d.music.blob); }
     for (const v of d.voices) P.voices.push({ ...v, buffer: await decodeAudio(await v.blob.arrayBuffer()), audio: new Audio(URL.createObjectURL(v.blob)) });
@@ -184,7 +224,11 @@ async function openDraft(d) {
       Object.assign(P, { fontId: d.font.id, fontName: d.font.name, fontBlob: d.font.blob });
       if (d.style?.font === 'CsmCustom') style.font = family;
     }
-    vid.src = P.src; vid.addEventListener('loadeddata', () => { vid.currentTime = d.pos; P.loading = false; }, { once: true });
+    vid.addEventListener('loadeddata', () => {
+      P.loading = false;
+      seekProjectTime(Math.min(d.pos || 0, P.duration - 0.01), false);
+    }, { once: true });
+    vid.src = P.src;
     $('film').replaceChildren(); show('editor'); drawTimeline(); applyLook();
   } catch { toast('Draft খোলা গেল না। মূল ভিডিওটা ফোনে আছে কিনা দেখুন'); }
 }
