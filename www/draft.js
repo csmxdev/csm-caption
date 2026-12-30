@@ -2,7 +2,7 @@
 const dbp = new Promise((ok, no) => { const r = indexedDB.open('csm', 1); r.onupgradeneeded = () => r.result.createObjectStore('d', { keyPath: 'job' }); r.onsuccess = () => ok(r.result); r.onerror = no; });
 const tx = async (mode, fn) => { const db = await dbp; return new Promise((ok, no) => { const t = db.transaction('d', mode), r = fn(t.objectStore('d')); t.oncomplete = () => ok(r.result); t.onerror = no; }); };
 const state = () => ({
-  lines: P.lines, edit: P.edit, style,
+  lines: P.lines, edit: P.edit, style, design: P.design || null, tracks: P.tracks || {},
   clips: P.clips?.map(({ frames, ...clip }) => ({ ...clip, local: clip.path })) || [],
   selectedClipId: P.selectedClipId, activeClipIndex: P.activeClipIndex,
   layers: P.layers.map(({ img, ...l }) => (img ? { ...l, src: img.src } : l)),
@@ -37,7 +37,7 @@ async function travel(from, to) {
   to().push(last); last = seen = from().pop();
   const s = JSON.parse(last);
   const playhead = projectTime();
-  P.lines = s.lines; P.edit = s.edit; Object.assign(style, s.style); P.layers = await layersFrom(s.layers); P.sel = P.pick = -1;
+  P.lines = s.lines; P.design = s.design; P.tracks = s.tracks; designText = ''; P.edit = s.edit; Object.assign(style, s.style); P.layers = await layersFrom(s.layers); P.sel = P.pick = -1;
   if (s.clips?.length) {
     P.clips = s.clips;
     P.selectedClipId = s.selectedClipId || P.clips[0].id;

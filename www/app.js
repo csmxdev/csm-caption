@@ -1048,14 +1048,22 @@ function frame() {
   $('gl').hidden = !graded;
   if (graded) grader(vid, m);
   const tr = transition(t);
-  vid.style.transform = $('gl').style.transform = `scale(${tr.zoom})`;
+  const groups = P.design?.mode === 'auto' ? designGroups(P.design, P.lines) : null;
+  const fx = P.design ? videoFx(P.design, groups, t * 1000 + 0.5) : null, move = videoTransform(fx);
+  vid.style.transform = $('gl').style.transform = `scale(${tr.zoom}) translate(${move.tx * 100}%, ${move.ty * 100}%) rotate(${move.rot}deg) scale(${move.scale})`;
+  vid.style.filter = $('gl').style.filter = fx ? `brightness(${fx.brightness}) contrast(${fx.contrast}) saturate(${fx.saturation})` : '';
+  if (needsMatte(P.design)) {
+    if (matte.segmenter && vid.readyState >= 2) updateMatte(w, h, move);
+    else if (!matte.loading) loadMatte().catch((e) => toast(`❌ ${e.message}`));
+  } else matte.canvas = null;
 
   vctx.clearRect(0, 0, w, h);
   boxes = [];
   drawVignette(vctx, w, h);
   P.layers.forEach((l, i) => { if (!l.timelineHidden && t >= l.start && t <= l.end) boxes.push({ ...drawLayer(vctx, l, w, h), target: i }); });
   const line = P.lines.find((l) => t >= l[0].s && t <= l[l.length - 1].e);
-  if (line) boxes.push({ ...drawCaption(vctx, style, line, t, style.x * w, style.y * h, w, h), target: 'cap' });
+  if (P.design) drawDesign(vctx, P.design, P.lines, t, w, h);
+  else if (line) boxes.push({ ...drawCaption(vctx, style, line, t, style.x * w, style.y * h, w, h), target: 'cap' });
   if (!unlocked()) boxes.push({ ...drawMark(vctx, w, h, P.wm), target: 'wm' });
   if (tr.color) { vctx.globalAlpha = tr.alpha; vctx.fillStyle = tr.color; vctx.fillRect(0, 0, w, h); vctx.globalAlpha = 1; }
 }
@@ -1067,6 +1075,7 @@ const spread = () => { const [a, b] = [...touches.values()]; return Math.hypot(a
 view.onpointerdown = (down) => {
   down.preventDefault();
   const r = $('stage').getBoundingClientRect();
+  if (trackPick) return startTracking((down.clientX - r.left) / r.width, (down.clientY - r.top) / r.height);
   touches.set(down.pointerId, { x: down.clientX, y: down.clientY });
   view.setPointerCapture(down.pointerId);
   if (grab) {
@@ -1185,7 +1194,7 @@ const TOOLS = {
   ai: ['AI Caption', 'ai'], text: ['লেখা', 'text'], style: ['Template', 'style'], anim: ['Animation', 'play'], font: ['Font', 'font'],
   title: ['Text', 'title'], sticker: ['Sticker', 'sticker'], music: ['Music', 'music'], voice: ['Voice', 'mic'],
   filter: ['Filter', 'filter'], adjust: ['Adjust', 'adjust'], trans: ['Transition', 'trans'],
-  trim: ['Trim', 'trim'], speed: ['Speed/Sound', 'speed'], crop: ['Ratio', 'crop'],
+  json: ['JSON Design', 'text'], trim: ['Trim', 'trim'], speed: ['Speed/Sound', 'speed'], crop: ['Ratio', 'crop'],
 };
 const dim = (textContent) => el('p', { className: 'dim', textContent });
 const ghost = (textContent, onclick) => el('button', { className: 'ghost', textContent, onclick });
@@ -1305,6 +1314,7 @@ async function enhanceNow() {
 }
 
 const PANELS = {
+  json: () => designPanel(),
   text: () => [
     ghost('+ এই সময়ে caption যোগ', addLine),
     slider('লাইনে শব্দ', style.per, 1, 8, 1, (v) => { style.per = v; regroup(); }),
@@ -1312,6 +1322,7 @@ const PANELS = {
       el('input', { type: 'text', value: l.map((w) => w.w).join(' '), onfocus: () => seekProjectTime(l[0].s + 0.01, false), onchange: (e) => { retext(i, e.target.value); openPanel('text'); } }))),
   ],
   style: () => [
+    ...(P.design ? [dim('JSON design চালু আছে, তাই এই style দেখা যাবে না।'), ghost('JSON design বন্ধ করুন', () => { P.design = null; designText = ''; redo(); })] : []),
     ghost('এই style-টি Custom Template হিসেবে save করুন', openSaveTemplate),
     ...[...new Set(Object.values(TEMPLATES).map((t) => t.group))].flatMap((g) => [dim(g),
       el('div', { className: 'chips' }, ...Object.keys(TEMPLATES).filter((k) => TEMPLATES[k].group === g).map(templateCard))]),
@@ -1759,6 +1770,7 @@ async function markCues(dir, width, height, start, end, check) {
 
 /** caption strip-এর ছবিগুলো (animation সহ) */
 async function captionCues(dir, width, height, start, end, check) {
+  if (P.design) return designCues(dir, width, height, start, end, check);
   const probe = el('canvas').getContext('2d');
   const band = bandHeight(probe, style, P.lines, width, height);
   const canvas = el('canvas', { width, height: band }), ctx = canvas.getContext('2d');
@@ -1773,6 +1785,29 @@ async function captionCues(dir, width, height, start, end, check) {
   }
   // strip-এর কেন্দ্র frame-এর কোথায় বসবে (-1..1, ওপর = +1)
   return { cues, blank, x: style.x * 2 - 1, y: 1 - style.y * 2 };
+}
+/** JSON design: পুরো frame-এর ছবি, তাই যেকোনো জায়গায় text বসতে পারে */
+async function designCues(dir, width, height, start, end, check) {
+  const canvas = el('canvas', { width, height }), ctx = canvas.getContext('2d');
+  const blank = check(await savePng(canvas, dir, 'capblank.png'));
+  const frames = designFrames(P.design, P.lines, start, end, P.edit.speed, +$('fps').value), cues = [];
+  const roto = needsMatte(P.design), groups = P.design.mode === 'auto' ? designGroups(P.design, P.lines) : null, playhead = projectTime();
+  if (roto) await loadMatte();
+  matte.canvas = null;
+  for (let i = 0; i < frames.length; i++) {
+    const f = frames[i];
+    if (i % 10 === 0) progress('Design আঁকা হচ্ছে', (i / frames.length) * 100);
+    ctx.clearRect(0, 0, width, height);
+    if (roto) {
+      const at = start + (f.s + 0.5) / 1000;
+      await grabFrame(at);
+      updateMatte(width, height, videoTransform(videoFx(P.design, groups, at * 1000)));
+    }
+    drawSamples(ctx, f.samples, width, height);
+    cues.push({ s: f.s, e: f.e, path: check(await savePng(canvas, dir, `c${i}.png`)) });
+  }
+  if (roto) seekProjectTime(playhead, false);
+  return { cues, blank, x: 0, y: 0 };
 }
 function trackForClip(track, clipStart, clipEnd, editStart) {
   if (!track) return null;
@@ -1836,6 +1871,9 @@ $('exportStart').onclick = () => {
   const dir = `render-${P.job}`;
   check(await Media.ensureDir({ name: dir }));
   const sample = P.lines.flat().map((w) => w.w).join(' ') + P.layers.map((l) => l.text || '').join(' ') || 'ক';
+  const designFonts = P.design ? [...(P.design.items || P.design.slots), ...(P.design.decor || []), P.design.defaults, DESIGN_BASE].map((d) => d.font).filter(Boolean) : [];
+  const designSample = (P.design?.items || []).map((d) => d.text).join(' ');
+  await Promise.all([...designFonts.map((f) => document.fonts.load(fontStr(f, 40), designSample + sample))]);
   await Promise.all([look(style).font, 'CsmAnek', ...P.layers.map((l) => l.font || 'CsmHind')].map((f) => document.fonts.load(fontStr(f, 40), sample)));
 
   let { start, end } = P.edit;
@@ -1843,6 +1881,7 @@ $('exportStart').onclick = () => {
   const audio = await buildAudio(me, check((await Media.ensureDir({ name: `mix-${P.job}` })).path), start, end, check);
   const layers = await layerCues(dir, width, height, start, end, check);
   const captions = await captionCues(dir, width, height, start, end, check);
+  const effects = videoSamples(P.design, P.lines, start, end, P.edit.speed, +$('fps').value);
   const mark = unlocked() ? null : await markCues(dir, width, height, start, end, check);
   const renderClips = clipLayout().flatMap((entry, index, entries) => {
     const from = Math.max(start, entry.start), to = Math.min(end, entry.end);
@@ -1854,6 +1893,10 @@ $('exportStart').onclick = () => {
       layers: trackForClip(layers, from, to, start),
       captions: trackForClip(captions, from, to, start),
       mark: trackForClip(mark, from, to, start),
+      ...(effects && {
+        motion: sliceSamples(effects.motion, Math.round((from - start) * 1000), Math.round((to - start) * 1000)),
+        colors: sliceSamples(effects.colors, Math.round((from - start) * 1000), Math.round((to - start) * 1000)),
+      }),
       intro: from <= start + 0.001 ? P.edit.intro : 'none',
       outro: to >= end - 0.001 ? P.edit.outro : 'none',
     }];
