@@ -404,6 +404,38 @@ async function hear(env, audio, lang, log, server) {
   return words;
 }
 
+const DESIGNER = 'You are an expert motion designer. Turn the request (often Bangla or Banglish) into one caption/animation design JSON that follows the GUIDE exactly, using only listed properties. Reply with JSON only, no markdown, no comments. Rules: prefer mode "auto" for styling captions (never list the spoken words yourself); use "timeline" only for titles, intros or specific text at specific times. Keep it compact (under 120 lines). Keep text readable and inside the frame (x 0.5, y between 0.15 and 0.85). Use rich motion: keyframes with easing, animators, gradients, shapes when they fit the request. If CURRENT is given, change only what was asked and return the full design.';
+async function design(env, uid, admin, req) {
+  if (env.DESIGN_LIMIT && !(await env.DESIGN_LIMIT.limit({ key: uid })).success) return json({ error: 'অনেক দ্রুত request, ১ মিনিট পরে দিন' }, 429);
+  const b = await req.json().catch(() => ({}));
+  const str = (v, max) => (typeof v === 'string' ? v.slice(0, max) : '');
+  const prompt = str(b.prompt, 2000).trim();
+  if (!prompt) return json({ error: 'কী design চান লিখুন' }, 400);
+  if (!admin) {
+    let ok = false;
+    await change(env, uid, (x) => { ok = x.credits > 0; return ok ? { ...x, credits: x.credits - 1 } : x; });
+    if (!ok) return json({ error: 'Credit শেষ। Admin-এর সাথে যোগাযোগ করুন' }, 429);
+  }
+  const content = [
+    `GUIDE:\n${str(b.guide, 8000)}`,
+    `VIDEO: ${Number(b.duration) || 0} ms; caption words [text,startMs,endMs]: ${str(JSON.stringify(b.words || []), 6000)}`,
+    Array.isArray(b.tracks) && b.tracks.length ? `TRACKED POINTS available for "track": ${str(b.tracks.join(', '), 200)}` : '',
+    b.current ? `CURRENT:\n${str(b.current, 12000)}` : '',
+    b.error ? `Your previous answer was rejected: ${str(b.error, 300)}. Fix it.` : '',
+    `REQUEST: ${prompt}`,
+  ].filter(Boolean).join('\n\n');
+  try {
+    const r = await env.AI.run(env.DESIGN_MODEL || '@cf/meta/llama-3.3-70b-instruct-fp8-fast', { messages: [{ role: 'system', content: DESIGNER }, { role: 'user', content }], max_tokens: 4096, temperature: 0.4 });
+    const out = typeof r.response === 'object' && r.response ? JSON.stringify(r.response) : String(r.response ?? r.choices?.[0]?.message?.content ?? '');
+    const found = out.match(/\{[\s\S]*\}/)?.[0];
+    if (!found) throw new Error('AI কোনো JSON দেয়নি, আবার চেষ্টা করুন');
+    return json({ json: found });
+  } catch (e) {
+    if (!admin) await change(env, uid, (x) => ({ ...x, credits: x.credits + 1 }));
+    throw e;
+  }
+}
+
 export default {
   async fetch(req, env) {
     if (req.method === 'OPTIONS') return new Response(null, { headers: CORS });
@@ -430,6 +462,7 @@ export default {
       if (me.disabled && !admin) return json({ error: 'আপনার account বন্ধ আছে' }, 403);
       if (u.pathname === '/api/account' && req.method === 'GET') return json({ email: me.email, credits: me.credits, disabled: !!me.disabled, admin });
       if (u.pathname === '/api/fonts') return await fontsApi(env, uid, admin, req);
+      if (u.pathname === '/api/design' && req.method === 'POST') return await design(env, uid, admin, req);
       if (u.pathname === '/api/templates') return await templatesApi(env, uid, req);
       if (u.pathname === '/api/backup' && req.method === 'POST') return await backup(env, uid, await req.json());
       if (u.pathname === '/api/unlock' && req.method === 'POST') {

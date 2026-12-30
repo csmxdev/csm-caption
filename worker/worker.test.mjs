@@ -246,3 +246,11 @@ test('template validation rejects unsafe colors and publishing private fonts', a
   });
   assert.equal(unpublished.status, 400);
 });
+
+test('design endpoint returns the JSON object from the AI reply', async () => {
+  const { env } = makeEnv(() => ({ steps: [] }));
+  env.AI = { run: async () => ({ response: '```json\n{"mode":"auto","slots":[{}]}\n```' }) };
+  const res = await request(env, '/api/design', { body: JSON.stringify({ prompt: 'neon' }) });
+  assert.equal(res.status, 200);
+  assert.equal(JSON.parse((await res.json()).json).mode, 'auto');
+});
