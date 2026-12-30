@@ -82,6 +82,11 @@ jobs:
       - name: APK বানানো
         run: |
           npm install
+          # rotoscope: MediaPipe runtime ও model APK-র ভেতরে
+          mkdir -p www/vendor/wasm
+          cp node_modules/@mediapipe/tasks-vision/vision_bundle.mjs www/vendor/vision_bundle.js
+          cp node_modules/@mediapipe/tasks-vision/wasm/vision_wasm_internal.* www/vendor/wasm/
+          curl -fsSL -o www/vendor/selfie_segmenter.tflite https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_segmenter/float16/latest/selfie_segmenter.tflite
           npx cap add android
           cp -r android-res/. android/app/src/main/res/
           cp native/*.java android/app/src/main/java/bd/bro/mohasin/caption/
