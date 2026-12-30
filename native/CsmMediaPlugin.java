@@ -274,6 +274,33 @@ public class CsmMediaPlugin extends Plugin {
         });
     }
 
+    /** JSON design ফাইল Download/CSMCaption-এ save */
+    @PluginMethod
+    public void saveText(PluginCall call) {
+        if (Build.VERSION.SDK_INT < 29) {
+            call.reject("unsupported");
+            return;
+        }
+        io.execute(() -> {
+            ContentResolver cr = getContext().getContentResolver();
+            Uri item = null;
+            try {
+                ContentValues v = new ContentValues();
+                v.put("_display_name", call.getString("name", "design.json"));
+                v.put("mime_type", "application/json");
+                v.put("relative_path", "Download/CSMCaption");
+                item = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
+                try (OutputStream os = cr.openOutputStream(item)) {
+                    os.write(call.getString("text", "").getBytes("UTF-8"));
+                }
+                call.resolve();
+            } catch (Exception e) {
+                if (item != null) cr.delete(item, null, null);
+                call.reject(String.valueOf(e.getMessage()));
+            }
+        });
+    }
+
     private void copy(InputStream in, OutputStream os, long total) throws Exception {
         byte[] buf = new byte[1 << 16];
         long done = 0;
@@ -516,6 +543,9 @@ public class CsmMediaPlugin extends Plugin {
             video.add(Presentation.createForWidthAndHeight(width, height, Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP));
             video.add((RgbMatrix) (timeUs, useHdr) -> grade);
             if (i == 0 && "zoom".equals(intro)) video.add(zoomIn(call.getInt("introMs", 600) * 1000L * speed));
+            // JSON design-এর zoom/shake/রং: শুধু ভিডিওতে লাগে, তার ওপরে overlay বসে
+            if (spec.has("motion")) video.add(motion(samples(spec.getJSONArray("motion")), width / (float) height));
+            if (spec.has("colors")) video.add(colors(samples(spec.getJSONArray("colors"))));
 
             List<TextureOverlay> overlays = new ArrayList<>();
             overlays.add(cueOverlay(toJSObject(spec.getJSONObject("layers")), 0f, 0f));
@@ -563,6 +593,61 @@ public class CsmMediaPlugin extends Plugin {
         float[] out = new float[array.length()];
         for (int i = 0; i < out.length; i++) out[i] = (float) array.getDouble(i);
         return out;
+    }
+
+    private static float[][] samples(org.json.JSONArray list) throws Exception {
+        float[][] out = new float[list.length()][];
+        for (int i = 0; i < out.length; i++) {
+            org.json.JSONArray row = list.getJSONArray(i);
+            out[i] = new float[row.length()];
+            for (int j = 0; j < out[i].length; j++) out[i][j] = (float) row.getDouble(j);
+        }
+        return out;
+    }
+
+    /** ms (প্রথম কলাম) অনুযায়ী ঠিক আগের sample */
+    private static float[] sampleAt(float[][] list, float ms) {
+        int low = 0, high = list.length - 1;
+        while (low < high) {
+            int mid = (low + high + 1) / 2;
+            if (list[mid][0] <= ms + 1f) low = mid;
+            else high = mid - 1;
+        }
+        return list[low];
+    }
+
+    /** [ms, scale, tx, ty, degree] */
+    private MatrixTransformation motion(float[][] list, float aspect) {
+        return new MatrixTransformation() {
+            private long first = C.TIME_UNSET;
+
+            @Override
+            public Matrix getMatrix(long presentationTimeUs) {
+                if (first == C.TIME_UNSET) first = presentationTimeUs;
+                float[] s = sampleAt(list, (presentationTimeUs - first) / 1000f);
+                Matrix matrix = new Matrix();
+                matrix.postScale(s[1], s[1]);
+                // NDC চৌকো নয়, তাই aspect ঠিক রেখে ঘোরানো; y ওপরমুখী
+                matrix.postScale(aspect, 1f);
+                matrix.postRotate(-s[4]);
+                matrix.postScale(1f / aspect, 1f);
+                matrix.postTranslate(2f * s[2], -2f * s[3]);
+                return matrix;
+            }
+        };
+    }
+
+    /** [ms, 16টা matrix সংখ্যা] */
+    private RgbMatrix colors(float[][] list) {
+        return new RgbMatrix() {
+            private long first = C.TIME_UNSET;
+
+            @Override
+            public float[] getMatrix(long presentationTimeUs, boolean useHdr) {
+                if (first == C.TIME_UNSET) first = presentationTimeUs;
+                return Arrays.copyOfRange(sampleAt(list, (presentationTimeUs - first) / 1000f), 1, 17);
+            }
+        };
     }
 
     /** শুরুতে একটু বড় থেকে আসল সাইজে আসা */
