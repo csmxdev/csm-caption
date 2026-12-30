@@ -35,7 +35,30 @@ const ANIMS = { auto: 'Template অনুযায়ী', pop: 'Pop', bounce: '
 const clamp01 = (v) => Math.min(Math.max(v, 0), 1);
 const easeOut = (p) => 1 - (1 - p) ** 3;
 const backOut = (p) => 1 + 2.7 * (p - 1) ** 3 + 1.7 * (p - 1) ** 2;
+const bounceOut = (p) => {
+  const n1 = 7.5625, d1 = 2.75;
+  if (p < 1 / d1) return n1 * p * p;
+  if (p < 2 / d1) return n1 * (p -= 1.5 / d1) * p + 0.75;
+  if (p < 2.5 / d1) return n1 * (p -= 2.25 / d1) * p + 0.9375;
+  return n1 * (p -= 2.625 / d1) * p + 0.984375;
+};
 const graphemes = (s) => (Intl.Segmenter ? [...new Intl.Segmenter('bn').segment(s)].map((g) => g.segment) : [...s]);
+
+// নিজের মতো caption entry animation বানানোর engine: direction + motion মিলিয়ে offset/scale/rotate/alpha বের করে
+const ENTRY_DURATION = { fade: 0.35, slide: 0.3, fall: 0.6, fly: 0.18, spin: 0.4, pop: 0.25 };
+function entryStep(dir, motion, p) {
+  const e = motion === 'fall' ? bounceOut(p) : motion === 'pop' ? backOut(p) : easeOut(p);
+  let dx = 0, dy = 0, scale = 1, rot = 0;
+  const alpha = motion === 'fly' || motion === 'spin' || motion === 'pop' ? 1 : clamp01(p * 1.8);
+  if (dir === 'up') dy = -(1 - e);
+  else if (dir === 'down') dy = 1 - e;
+  else if (dir === 'left') dx = -(1 - e);
+  else if (dir === 'right') dx = 1 - e;
+  else if (dir === 'zoom') scale = 0.35 + 0.65 * e;
+  if (motion === 'pop' && dir !== 'zoom') scale = 0.6 + 0.4 * e;
+  if (motion === 'spin') rot = (dir === 'left' ? -1 : 1) * Math.PI * 0.6 * (1 - e);
+  return { dx, dy, scale, rot, alpha };
+}
 
 function look(style) {
   const t = TEMPLATES[style.template] || TEMPLATES.hormozi;
@@ -49,6 +72,11 @@ function look(style) {
     shadow: style.shadow, shadowColor: style.shadowColor || '#000000',
     soft: style.shadow == null && t.soft,
     letter: style.letter || 0, word: style.word ?? 0.3, lineGap: style.lineGap || 1.45,
+    panel: !style.panel || style.panel === 'auto' ? t.panel : style.panel === 'none' ? null : style.panel,
+    mode: !style.mode || style.mode === 'auto' ? t.mode : style.mode,
+    glow: style.glow === undefined ? t.glow : style.glow === '' ? null : style.glow,
+    wordBox: style.wordBox === undefined ? t.wordBox : style.wordBox === '' ? null : style.wordBox,
+    entryDir: style.entryDir || 'none', entryMotion: style.entryMotion || '', entryStagger: style.entryStagger || 'line', entrySpeed: style.entrySpeed || 1,
   };
 }
 const captionPx = (style, L, w, h) => (Math.min(w, h) * style.size * (L.scale || 1)) / 100;
@@ -178,7 +206,10 @@ function drawCaption(ctx, style, line, t, cx, cy, w, h) {
   const next = line[at + 1]?.s ?? line[line.length - 1].e;
   const sinceWord = Math.max(0, t - word.s), sinceLine = Math.max(0, t - line[0].s);
   const progress = clamp01(sinceWord / Math.max(0.08, Math.min(word.e, next) - word.s));
-  const mode = L.mode || 'line';
+  const customEntry = !!L.entryMotion;
+  const wordStagger = customEntry && L.entryStagger === 'word';
+  const mode = wordStagger ? 'reveal' : L.mode || 'line';
+  const entryDur = ENTRY_DURATION[L.entryMotion] / (L.entrySpeed || 1);
 
   ctx.save();
   ctx.font = fontStr(L.font, px);
@@ -189,8 +220,14 @@ function drawCaption(ctx, style, line, t, cx, cy, w, h) {
 
   ctx.translate(cx, cy);
   if (L.tilt) ctx.rotate(L.tilt);
-  if (L.anim === 'slide') { const p = easeOut(clamp01(sinceLine / 0.24)); ctx.translate(0, (1 - p) * px * 0.9); ctx.globalAlpha = p; }
-  if (L.anim === 'fade') ctx.globalAlpha = clamp01(sinceLine / 0.28);
+  if (customEntry && !wordStagger) {
+    const p = clamp01(sinceLine / entryDur);
+    const en = entryStep(L.entryDir, L.entryMotion, p);
+    ctx.translate(en.dx * w * 0.5, en.dy * h * 0.35); ctx.rotate(en.rot); ctx.scale(en.scale, en.scale); ctx.globalAlpha = en.alpha;
+  } else if (!customEntry) {
+    if (L.anim === 'slide') { const p = easeOut(clamp01(sinceLine / 0.24)); ctx.translate(0, (1 - p) * px * 0.9); ctx.globalAlpha = p; }
+    if (L.anim === 'fade') ctx.globalAlpha = clamp01(sinceLine / 0.28);
+  }
   if (L.panel) drawPanel(ctx, L.panel, boxW, boxH, px);
 
   let y = -(lh * (rows.length - 1)) / 2;
@@ -200,7 +237,7 @@ function drawCaption(ctx, style, line, t, cx, cy, w, h) {
     for (const item of row.items) {
       const i = line.indexOf(item.word), isAt = i === at;
       let text = capFirst(item.word.w), show = true;
-      if (L.anim === 'typewriter') {
+      if (!customEntry && L.anim === 'typewriter') {
         if (i > at) show = false;
         else if (isAt) { const g = graphemes(text); text = g.slice(0, Math.max(1, Math.ceil(g.length * clamp01(progress * 1.6)))).join(''); }
       }
@@ -208,10 +245,15 @@ function drawCaption(ctx, style, line, t, cx, cy, w, h) {
       if (show) {
         ctx.save();
         ctx.translate(x + item.width / 2, y);
-        if (isAt && L.anim === 'pop') { const s = 0.72 + 0.4 * backOut(clamp01(sinceWord / 0.2)); ctx.scale(s, s); }
-        if (isAt && L.anim === 'bounce') { ctx.translate(0, -Math.sin(clamp01(sinceWord / 0.26) * Math.PI) * px * 0.38); ctx.scale(1.08, 1.08); }
+        if (wordStagger) {
+          const p = clamp01((t - item.word.s) / entryDur);
+          const en = entryStep(L.entryDir, L.entryMotion, p);
+          ctx.translate(en.dx * px * 4, en.dy * px * 4); ctx.rotate(en.rot); ctx.scale(en.scale, en.scale); ctx.globalAlpha *= en.alpha;
+        }
+        if (!customEntry && isAt && L.anim === 'pop') { const s = 0.72 + 0.4 * backOut(clamp01(sinceWord / 0.2)); ctx.scale(s, s); }
+        if (!customEntry && isAt && L.anim === 'bounce') { ctx.translate(0, -Math.sin(clamp01(sinceWord / 0.26) * Math.PI) * px * 0.38); ctx.scale(1.08, 1.08); }
         ctx.translate(-item.width / 2, 0);
-        if (L.anim === 'karaoke') {
+        if (!customEntry && L.anim === 'karaoke') {
           drawWord(ctx, L, text, item.width, px, i < at);
           if (isAt) {
             ctx.beginPath(); ctx.rect(-px * 0.3, -px, (item.width + px * 0.6) * progress, px * 2); ctx.clip();
@@ -239,12 +281,14 @@ function bandHeight(ctx, style, lines, w, h) {
 /** কোন কোন মুহূর্তে নতুন ছবি লাগবে: animation চলার সময় ঘন, বাকি সময় একটাই। fps আসল ভিডিওর সময়ে */
 function captionFrames(style, lines, start, end, speed) {
   const L = look(style), out = [];
+  const customEntry = !!L.entryMotion, entryDur = customEntry ? ENTRY_DURATION[L.entryMotion] / (L.entrySpeed || 1) : 0;
   for (const line of lines) {
     const lineEnd = line[line.length - 1].e;
     line.forEach((word, i) => {
       const from = word.s, to = i + 1 < line.length ? line[i + 1].s : lineEnd;
-      const continuous = L.anim === 'karaoke' || L.anim === 'typewriter';
-      const moving = continuous ? to - from : L.anim === 'none' ? 0 : L.anim === 'slide' || L.anim === 'fade' ? (i ? 0 : 0.3) : 0.28;
+      const continuous = !customEntry && (L.anim === 'karaoke' || L.anim === 'typewriter');
+      const moving = customEntry ? (L.entryStagger === 'word' ? entryDur : (i ? 0 : entryDur))
+        : continuous ? to - from : L.anim === 'none' ? 0 : L.anim === 'slide' || L.anim === 'fade' ? (i ? 0 : 0.3) : 0.28;
       const step = speed / (continuous ? 18 : 30);
       const times = [from];
       for (let t = from + step; t < Math.min(from + moving, to) - 0.001; t += step) times.push(t);

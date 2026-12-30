@@ -299,7 +299,8 @@ $('saveTemplateForm').onsubmit = async (event) => {
   event.preventDefault();
   const name = $('customTemplateName').value.trim();
   if (!name || !P) return;
-  const styleKeys = ['template', 'font', 'color', 'highlight', 'anim', 'size', 'x', 'y', 'per', 'letter', 'word', 'lineGap', 'stroke', 'strokeColor', 'shadow', 'shadowColor'];
+  const styleKeys = ['template', 'font', 'color', 'highlight', 'anim', 'size', 'x', 'y', 'per', 'letter', 'word', 'lineGap', 'stroke', 'strokeColor', 'shadow', 'shadowColor',
+    'panel', 'mode', 'glow', 'wordBox', 'entryDir', 'entryMotion', 'entryStagger', 'entrySpeed'];
   const template = {
     name, description: 'Custom video caption style', category: $('customTemplateCategory').value,
     style: Object.fromEntries(styleKeys.map((key) => [key, style[key]])),
@@ -945,6 +946,7 @@ const BADGES = { subscribe: ['SUBSCRIBE', '#ef4444'], follow: ['+ FOLLOW', '#7c3
 function drawLayer(ctx, l, w, h) {
   const px = (Math.min(w, h) * l.size) / 100, cx = l.x * w, cy = l.y * h;
   ctx.save(); ctx.translate(cx, cy);
+  ctx.globalAlpha = (l.opacity ?? 100) / 100;
   let bw, bh;
   if (l.type === 'image') {
     bw = (w * l.size) / 100; bh = (bw * l.img.naturalHeight) / l.img.naturalWidth;
@@ -952,16 +954,28 @@ function drawLayer(ctx, l, w, h) {
   } else {
     const badge = l.type === 'badge' && BADGES[l.text];
     const label = badge ? badge[0] : l.text || ' ';
+    const lines = l.type === 'text' ? String(label).split('\n') : [label];
     ctx.font = fontStr(badge ? 'CsmAnek' : l.font || 'CsmHind', px);
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
-    bw = ctx.measureText(label).width + px * 0.8; bh = px * 1.5;
+    if (l.type === 'text' && l.letterSpacing) ctx.letterSpacing = `${px * l.letterSpacing}px`;
+    const lineGapPx = px * (l.lineGap || 1.3);
+    bw = Math.max(...lines.map((ln) => ctx.measureText(ln).width)) + px * 0.8;
+    bh = lines.length > 1 ? lineGapPx * (lines.length - 1) + px * 1.5 : px * 1.5;
     if (badge || l.bg) {
       ctx.shadowColor = 'rgba(0,0,0,.35)'; ctx.shadowBlur = px * 0.3; ctx.shadowOffsetY = px * 0.1;
       ctx.beginPath(); ctx.roundRect(-bw / 2, -bh / 2, bw, bh, badge ? bh / 2 : px * 0.25);
       ctx.fillStyle = badge ? badge[1] : l.bg; ctx.fill(); ctx.shadowColor = 'transparent';
-    } else if (l.type === 'text') { ctx.strokeStyle = l.color === '#000000' ? '#fff' : '#000'; ctx.lineWidth = px * 0.14; ctx.strokeText(label, 0, 0); }
-    ctx.fillStyle = badge ? '#fff' : l.color || '#fff';
-    ctx.fillText(label, 0, 0);
+    }
+    const align = (l.type === 'text' && l.align) || 'center';
+    if (align !== 'center') ctx.textAlign = align;
+    const ax = align === 'left' ? -bw / 2 + px * 0.4 : align === 'right' ? bw / 2 - px * 0.4 : 0;
+    lines.forEach((ln, i) => {
+      const ly = (i - (lines.length - 1) / 2) * lineGapPx;
+      if (l.type === 'text') { ctx.strokeStyle = l.color === '#000000' ? '#fff' : '#000'; ctx.lineWidth = px * 0.14; ctx.strokeText(ln, ax, ly); }
+      ctx.fillStyle = badge ? '#fff' : l.color || '#fff';
+      ctx.fillText(ln, ax, ly);
+    });
+    ctx.letterSpacing = '0px';
   }
   ctx.restore();
   return { x: cx - bw / 2, y: cy - bh / 2, w: bw, h: bh };
@@ -1209,22 +1223,74 @@ function addLayer(layer) {
   P.pick = P.layers.length - 1;
   drawTimeline();
 }
+let styleClipboard = null;
+let multiSelectMode = false;
+let multiSelected = new Set();
+let lastLayerTypesKey = '';
+/** image layer-এর img (DOM Image) বাদ দিয়ে বাকিটা deep-copy করে, শেষে img reference আবার জুড়ে দেয় */
+function cloneLayer(layer) {
+  const { img, ...rest } = layer;
+  const copy = structuredClone(rest);
+  if (img) copy.img = img;
+  return copy;
+}
 function layerControls(types) {
+  const typesKey = types.join(',');
+  if (typesKey !== lastLayerTypesKey) { multiSelectMode = false; multiSelected.clear(); lastLayerTypesKey = typesKey; }
   const list = P.layers.map((l, i) => [l, i]).filter(([l]) => types.includes(l.type));
   if (!list.length) return [];
   if (!types.includes(P.layers[P.pick]?.type)) P.pick = list[list.length - 1][1];
-  const l = P.layers[P.pick], name = (x) => (x.type === 'image' ? 'ছবি' : x.type === 'badge' ? BADGES[x.text][0] : x.text.slice(0, 12) || '…');
+  const l = P.layers[P.pick], name = (x) => (x.type === 'image' ? 'ছবি' : x.type === 'badge' ? BADGES[x.text][0] : (x.text || '').split('\n')[0].slice(0, 12) || '…');
+  const moveLayer = (to) => { const from = P.pick; if (to < 0 || to >= P.layers.length || to === from) return; const [item] = P.layers.splice(from, 1); P.layers.splice(to, 0, item); P.pick = to; drawTimeline(); redo(); };
   return [
-    el('div', { className: 'chips' }, ...list.map(([x, i]) => el('button', { textContent: name(x), className: i === P.pick ? 'on' : '', onclick: () => { P.pick = i; seekProjectTime(x.start + 0.01, false); drawTimeline(); redo(); } }))),
+    ghost(multiSelectMode ? '✓ একাধিক নির্বাচন বন্ধ করুন' : '☐ একাধিক নির্বাচন করুন', () => { multiSelectMode = !multiSelectMode; multiSelected.clear(); redo(); }),
+    el('div', { className: 'chips' }, ...list.map(([x, i]) => el('button', {
+      textContent: name(x) + (multiSelectMode && multiSelected.has(i) ? ' ✓' : ''),
+      className: (multiSelectMode ? multiSelected.has(i) : i === P.pick) ? 'on' : '',
+      onclick: () => {
+        if (multiSelectMode) { multiSelected.has(i) ? multiSelected.delete(i) : multiSelected.add(i); redo(); return; }
+        P.pick = i; seekProjectTime(x.start + 0.01, false); drawTimeline(); redo();
+      },
+    }))),
+    ...(multiSelectMode ? [
+      dim(multiSelected.size ? `${multiSelected.size} টি নির্বাচিত` : 'যেগুলো নিয়ে কাজ করবে সেগুলোতে ট্যাপ করুন'),
+      el('div', { className: 'btnrow' },
+        ghost('⧉ ডুপ্লিকেট', () => {
+          [...multiSelected].forEach((i) => { const copy = cloneLayer(P.layers[i]); copy.x = Math.min(0.95, copy.x + 0.04); copy.y = Math.min(0.95, copy.y + 0.04); P.layers.push(copy); });
+          multiSelected.clear(); multiSelectMode = false; drawTimeline(); redo();
+        }),
+        ghost('✕ মুছে ফেলুন', () => {
+          P.layers = P.layers.filter((_, i) => !multiSelected.has(i));
+          multiSelected.clear(); multiSelectMode = false; P.pick = -1; drawTimeline(); redo();
+        })),
+    ] : [
     ...(l.type === 'text' ? [
-      el('div', { className: 'line' }, el('input', { type: 'text', value: l.text, oninput: (e) => (l.text = e.target.value), onchange: redo })),
+      el('div', { className: 'line' }, el('textarea', { rows: 2, value: l.text, oninput: (e) => (l.text = e.target.value), onchange: redo })),
       el('div', { className: 'chips' }, ...Object.entries({ ...FONTS, ...Object.fromEntries(fontLibrary.map((font) => [font.family, font.name])) }).map(([k, v]) => el('button', { textContent: v, className: l.font === k ? 'on' : '', onclick: () => { l.font = k; redo(); } }))),
       colorRow('রং', l.color, (c) => (l.color = c)), colorRow('পটভূমি', l.bg, (c) => (l.bg = c)),
+      el('div', { className: 'chips' }, ...[['left', '⯇ বামে'], ['center', '◆ মাঝে'], ['right', '⯈ ডানে']].map(([v, label]) => el('button', { textContent: label, className: (l.align || 'center') === v ? 'on' : '', onclick: () => { l.align = v; redo(); } }))),
+      slider('অক্ষরের gap', l.letterSpacing || 0, 0, 0.5, 0.02, (v) => (l.letterSpacing = v)),
+      slider('লাইনের gap', l.lineGap || 1.3, 0.9, 2.5, 0.05, (v) => (l.lineGap = v)),
     ] : []),
     slider('সাইজ', l.size, 4, l.type === 'image' ? 90 : 30, 0.5, (v) => (l.size = v)),
+    slider('স্বচ্ছতা (Opacity)', l.opacity ?? 100, 10, 100, 5, (v) => (l.opacity = v)),
     slider('শুরু', l.start, 0, P.duration, 0.1, (v) => { l.start = Math.min(v, l.end - 0.2); refreshLayerOwnership(l); syncClipTimeline(); seekProjectTime(l.start + 0.01, false); drawTimeline(); }),
     slider('শেষ', l.end, 0, P.duration, 0.1, (v) => { l.end = Math.max(v, l.start + 0.2); refreshLayerOwnership(l); syncClipTimeline(); seekProjectTime(l.end - 0.01, false); drawTimeline(); }),
+    dim('Layer-এর ক্রম (উপরেরটা ভিডিওতে সবার সামনে দেখাবে)'),
+    el('div', { className: 'btnrow' },
+      ghost('⤒ সবার সামনে', () => moveLayer(P.layers.length - 1)),
+      ghost('⤓ সবার পেছনে', () => moveLayer(0)),
+      ghost('▲ এক ধাপ সামনে', () => moveLayer(P.pick + 1)),
+      ghost('▼ এক ধাপ পেছনে', () => moveLayer(P.pick - 1))),
+    el('div', { className: 'btnrow' },
+      ghost('⧉ ডুপ্লিকেট করুন', () => {
+        const copy = cloneLayer(l); copy.x = Math.min(0.95, l.x + 0.05); copy.y = Math.min(0.95, l.y + 0.05);
+        P.layers.push(copy); P.pick = P.layers.length - 1; drawTimeline(); redo();
+      }),
+      ghost('🎨 Style কপি করুন', () => { styleClipboard = { color: l.color, bg: l.bg, font: l.font, size: l.size, opacity: l.opacity, align: l.align, letterSpacing: l.letterSpacing, lineGap: l.lineGap }; toast('Style কপি হয়েছে'); })),
+    ...(styleClipboard ? [ghost('📋 এখানে Style পেস্ট করুন', () => { Object.assign(l, styleClipboard); redo(); })] : []),
     ghost('এটা সরান', () => { P.layers.splice(P.pick, 1); P.pick = -1; drawTimeline(); redo(); }),
+    ]),
   ];
 }
 
@@ -1260,8 +1326,37 @@ const PANELS = {
     dim('দুই সারি করতে Text-এ মাঝে | দিন। দুই আঙুলে zoom করে সাইজ বদলান, চেপে ধরলে এই সেটিং খুলবে।'),
     colorRow('রং', style.color, (c) => (style.color = c)), colorRow('Highlight', style.highlight, (c) => (style.highlight = c)),
     dim('Caption আঙুল দিয়ে টেনে যেখানে খুশি রাখুন। A = template-এর নিজের রং।'),
+    dim('নিজের মতো Design — এগুলো মিলিয়ে একদম নতুন Template বানানো যায়'),
+    dim('ব্যাকগ্রাউন্ড'),
+    chips({ auto: 'Template অনুযায়ী', none: 'নেই', soft: 'Soft box', bar: 'Bottom bar', glass: 'Glass', paper: 'Paper' }, style.panel || 'auto', (v) => (style.panel = v === 'auto' ? undefined : v)),
+    dim('Caption কীভাবে দেখাবে'),
+    chips({ auto: 'Template অনুযায়ী', line: 'পুরো লাইন', word: 'শুধু active শব্দ', reveal: 'একটা একটা করে' }, style.mode || 'auto', (v) => (style.mode = v === 'auto' ? undefined : v)),
+    dim('Glow (জ্বলজ্বলে আলো)'),
+    chips({ auto: 'Template অনুযায়ী', off: 'বন্ধ', on: 'নিজের রং' }, style.glow === undefined ? 'auto' : style.glow === '' ? 'off' : 'on', (v) => (style.glow = v === 'auto' ? undefined : v === 'off' ? '' : (style.glow || '#22e7ff'))),
+    ...(style.glow ? [colorRow('Glow রং', style.glow, (c) => (style.glow = c || '#22e7ff'))] : []),
+    dim('Active শব্দে রঙিন Box'),
+    chips({ auto: 'Template অনুযায়ী', off: 'বন্ধ', on: 'নিজের রং' }, style.wordBox === undefined ? 'auto' : style.wordBox === '' ? 'off' : 'on', (v) => (style.wordBox = v === 'auto' ? undefined : v === 'off' ? '' : (Array.isArray(style.wordBox) ? style.wordBox : ['#7c3aed', '#ec4899']))),
+    ...(Array.isArray(style.wordBox) ? [
+      colorRow('Box রং ১', style.wordBox[0], (c) => (style.wordBox = [c, style.wordBox[1]])),
+      colorRow('Box রং ২', style.wordBox[1], (c) => (style.wordBox = [style.wordBox[0], c])),
+    ] : []),
   ],
-  anim: () => [chips(ANIMS, style.anim, (v) => (style.anim = v)), dim('Play চাপলে animation দেখা যাবে।')],
+  anim: () => [
+    dim('সাধারণ Animation (quick)'),
+    chips(ANIMS, style.anim, (v) => (style.anim = v)),
+    dim('Play চাপলে animation দেখা যাবে।'),
+    dim('নিজের মতো Entry Animation — চালু করলে উপরের Animation আর কাজ করবে না'),
+    chips({ off: 'বন্ধ (উপরের Animation চলবে)', on: 'চালু করুন' }, style.entryMotion ? 'on' : 'off', (v) => { style.entryMotion = v === 'on' ? (style.entryMotion || 'slide') : ''; }),
+    ...(style.entryMotion ? [
+      dim('কোথা থেকে আসবে (Direction)'),
+      chips({ none: 'কোনো দিক না (শুধু Fade)', up: 'উপর থেকে', down: 'নিচ থেকে', left: 'বাম থেকে', right: 'ডান থেকে', zoom: 'Zoom in' }, style.entryDir || 'none', (v) => (style.entryDir = v)),
+      dim('কীভাবে নড়বে (Motion)'),
+      chips({ fade: 'Fade (soft)', slide: 'Slide (smooth)', fall: 'Fall (bounce)', fly: 'Fly (fast)', spin: 'Spin', pop: 'Pop' }, style.entryMotion, (v) => (style.entryMotion = v)),
+      dim('কীভাবে আসবে'),
+      chips({ line: 'পুরো লাইন একসাথে', word: 'একটা একটা শব্দ করে' }, style.entryStagger || 'line', (v) => (style.entryStagger = v)),
+      slider('গতি (Speed)', style.entrySpeed || 1, 0.5, 2, 0.1, (v) => (style.entrySpeed = v)),
+    ] : []),
+  ],
   font: () => [
     chips({ auto: 'Template-এর font', ...FONTS, ...Object.fromEntries(fontLibrary.map((font) => [font.family, `${font.shared ? '★ ' : ''}${font.name}`])) }, style.font, (v) => (style.font = v)),
     ghost('+ Font upload করুন (.ttf / .otf)', () => { $('fontInput').dataset.shared = ''; $('fontInput').click(); }),
