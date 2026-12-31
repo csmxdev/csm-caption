@@ -496,6 +496,45 @@ async function design(env, uid, admin, req) {
   }
 }
 
+const MOTION = `You convert an animation request (Bangla, Banglish or English) into JSON keyframes for ONE element (text, photo or sticker).
+Format: {"name":"short Bangla name","duration":ms,"keyframes":[{"at":ms,"x":0,"y":0,"scale":1,"rotate":0,"opacity":1,"ease":"inout"}]}
+x,y = offset from the element's resting place as a fraction of the frame. x positive = right (ডানে), x negative = left (বামে). y negative = above (উপরে), y positive = below (নিচে). Off screen is about 1.
+"upor theke niche porbe" = starts at y -0.8 and ends at y 0. rotate = degrees, positive = clockwise. scale and opacity are multipliers. ease: linear,in,out,inout,back,elastic,spring,bounce,step; the ease on a keyframe is how you arrive at it.
+Rules: do every step the user names, in the same order, and add no step they did not ask for. A value stays unchanged until its next keyframe is reached, moving toward it gradually, so to hold still repeat the same value at both ends of the pause. Include every property that changes in the first keyframe at at=0. If the user gives a time or angle, use it exactly. Reply with JSON only.
+Example request: উপর থেকে পড়বে তারপর ডানে যাবে তারপর fade হবে
+Example reply: {"name":"পড়ে ডানে fade","duration":3000,"keyframes":[{"at":0,"x":0,"y":-0.8,"opacity":1},{"at":1000,"x":0,"y":0,"ease":"bounce"},{"at":2200,"x":0.35,"opacity":1,"ease":"inout"},{"at":3000,"opacity":0}]}`;
+const MOTION_STYLES = ['Follow the request as literally and simply as possible.', 'Same steps, with smoother and softer timing.', 'Same steps, punchier and more energetic.'];
+async function motion(env, uid, admin, req) {
+  if (env.DESIGN_LIMIT && !(await env.DESIGN_LIMIT.limit({ key: uid })).success) return json({ error: 'অনেক দ্রুত request, ১ মিনিট পরে দিন' }, 429);
+  const b = await req.json().catch(() => ({}));
+  const str = (v, max) => (typeof v === 'string' ? v.slice(0, max) : '');
+  const prompt = str(b.prompt, 1000).trim();
+  if (!prompt) return json({ error: 'কী রকম animation চান লিখুন' }, 400);
+  if (!admin) {
+    let ok = false;
+    await change(env, uid, (x) => { ok = x.credits > 0; return ok ? { ...x, credits: x.credits - 1 } : x; });
+    if (!ok) return json({ error: 'Credit শেষ। Admin-এর সাথে যোগাযোগ করুন' }, 429);
+  }
+  const current = b.current ? `CURRENT animation, change only what is asked and return all of it:\n${str(b.current, 6000)}\n\n` : '';
+  const found = (out) => {
+    const text = out.match(/\{[\s\S]*\}/)?.[0];
+    if (!Array.isArray(JSON.parse(text).keyframes)) throw new Error('keyframes নেই');
+    return text;
+  };
+  const one = async (style) => {
+    const content = `${current}STYLE: ${style}\nREQUEST: ${prompt}`;
+    if (env.GEMINI_KEYS || env.GEMINI_KEY) {
+      try { return found((await gemini(env, 'gemini-3.8-flash', [{ type: 'text', text: `${MOTION}\n\n${content}` }])).text); } catch { /* Worker AI-তে চেষ্টা */ }
+    }
+    const r = await env.AI.run(env.DESIGN_MODEL || '@cf/meta/llama-3.3-70b-instruct-fp8-fast', { messages: [{ role: 'system', content: MOTION }, { role: 'user', content }], max_tokens: 1500, temperature: 0.2 });
+    return found(typeof r.response === 'object' && r.response ? JSON.stringify(r.response) : String(r.response ?? r.choices?.[0]?.message?.content ?? ''));
+  };
+  const variants = (await Promise.allSettled(MOTION_STYLES.map(one))).filter((r) => r.status === 'fulfilled').map((r) => r.value);
+  if (variants.length) return json({ variants });
+  if (!admin) await change(env, uid, (x) => ({ ...x, credits: x.credits + 1 }));
+  return json({ error: 'AI animation বানাতে পারেনি, আবার চেষ্টা করুন' }, 502);
+}
+
 export default {
   async fetch(req, env) {
     if (req.method === 'OPTIONS') return new Response(null, { headers: CORS });
@@ -523,6 +562,7 @@ export default {
       if (u.pathname === '/api/account' && req.method === 'GET') return json({ email: me.email, credits: me.credits, disabled: !!me.disabled, admin });
       if (u.pathname === '/api/fonts') return await fontsApi(env, uid, admin, req);
       if (u.pathname === '/api/design' && req.method === 'POST') return await design(env, uid, admin, req);
+      if (u.pathname === '/api/motion' && req.method === 'POST') return await motion(env, uid, admin, req);
       if (u.pathname === '/api/templates') return await templatesApi(env, uid, req);
       if (u.pathname === '/api/backup' && req.method === 'POST') return await backup(env, uid, await req.json());
       if (u.pathname === '/api/unlock' && req.method === 'POST') {

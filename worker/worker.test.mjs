@@ -341,3 +341,13 @@ test('design endpoint returns the JSON object from the AI reply', async () => {
   assert.equal(res.status, 200);
   assert.equal(JSON.parse((await res.json()).json).mode, 'auto');
 });
+
+test('motion endpoint returns three variants from one prompt', async () => {
+  const { env } = makeEnv(() => ({ steps: [] }));
+  env.GEMINI_KEYS = '';
+  env.GEMINI_KEY = '';
+  env.AI = { run: async () => ({ response: '{"keyframes":[{"at":0,"y":-1}]}' }) };
+  const res = await request(env, '/api/motion', { body: JSON.stringify({ prompt: 'drop' }) });
+  assert.equal(res.status, 200);
+  assert.equal((await res.json()).variants.length, 3);
+});
