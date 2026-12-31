@@ -13,6 +13,7 @@ The selected server is used for the complete run. Captions are proofread for spe
 - Branded animated launch splash with a matching Android system splash.
 - One-tap Music Reel, Long Music Video, Short/Reel, and Status templates that apply caption styling, font, ratio, and transitions before caption generation.
 - Custom templates sync to the signed-in account; publishing adds them to the community gallery with report-based auto-hiding and per-account rate limits.
+- Templates can be imported/exported as versioned JSON files. JSON templates configure supported caption looks, fonts, colors, layout, animation, and video ratio/transitions; imported templates are saved on-device.
 - 22 caption templates, 6 animations, and Bengali fonts.
 - Manual subtitle layers with SRT/VTT import and export alongside word-timed AI captions.
 - Video filters, adjustments, per-clip fades to/from black or white, text, stickers, music, imported multi-file audio tracks, and voiceover; audio can be extracted from a selected video clip, and audio tracks include waveforms, repositioning, vertical reordering, mute, trim, split, duplicate, and independent fade-in/out. Selected video clips can be duplicated with their captions and overlays. They have original-audio controls and independent crop/fit, scale, position, rotation, and flip controls shared by preview and Media3 export; video transform and original-audio volume can be animated with interpolated keyframes. Exported mixes are peak-protected. Image, text, and sticker layers support interpolated position, size, rotation, and opacity keyframes with easing in preview and export. Video speed supports 0.25x–4x presets and a custom slider. The video timeline supports multi-select import, insert-at-playhead, drag-to-reorder, ripple delete, two-sided trim, playhead split, zoom, and snapping. Multiple images can be imported as overlay layers. Captions and visual layers stay aligned with their source clip as the sequence changes.
@@ -24,6 +25,46 @@ The selected server is used for the complete run. Captions are proofread for spe
 ## Editor upgrade plan
 
 See [`UPGRADE_PLAN.md`](UPGRADE_PLAN.md) for the phased rebuild scope, current implementation status, and verified limitations.
+
+## Template JSON
+
+Open a template category and choose **JSON Import**, or choose **JSON Export** on a template card. Imported templates are stored locally; export a template to share it. A JSON file can contain one template:
+
+```json
+{
+  "format": "csm-caption-template",
+  "version": 1,
+  "template": {
+    "name": "My Neon",
+    "description": "Bright word-by-word captions",
+    "category": "short",
+    "style": {
+      "template": "neon",
+      "font": "CsmBaloo",
+      "anim": "bounce",
+      "size": 10,
+      "x": 0.5,
+      "y": 0.76,
+      "per": 3,
+      "highlight": "#22e7ff",
+      "glow": "#ff2bd6",
+      "panel": "glass",
+      "mode": "word",
+      "entryDir": "up",
+      "entryMotion": "fall",
+      "entryStagger": "word",
+      "entrySpeed": 1.2
+    },
+    "edit": {
+      "ratio": "9:16",
+      "intro": "zoom",
+      "outro": "black"
+    }
+  }
+}
+```
+
+Only the app's built-in caption looks, fonts, animation effects, and validated settings are accepted; JSON cannot add executable code or renderer effects that the app does not support. Personal uploaded fonts need to exist on the device/account to render correctly.
 
 ## Build and deploy
 

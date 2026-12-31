@@ -353,6 +353,65 @@ $('more').onclick = loadMore;
 $('newProject').onclick = () => openPicker('video', startProject, true);
 
 let pendingMedia = null, pendingExtraMedia = [], activeTemplateCategory = '', savedTemplates = { mine: [], community: [] };
+function readImportedTemplates() {
+  try {
+    const stored = JSON.parse(store.get(TEMPLATE_STORAGE_KEY) || '[]');
+    return Array.isArray(stored) ? stored.map((item) => ({
+      ...normalizeTemplateJson({ format: TEMPLATE_JSON_FORMAT, version: TEMPLATE_JSON_VERSION, template: item }),
+      id: item.id,
+      custom: true,
+      ownerType: 'local',
+    })).filter((item) => typeof item.id === 'string') : [];
+  } catch { return []; }
+}
+let importedTemplates = readImportedTemplates();
+
+function downloadTemplateJson(template) {
+  const blob = new Blob([JSON.stringify(templateJsonFile(template), null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const anchor = el('a', { href: url, download: `${template.name.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'caption-template'}.json` });
+  document.body.append(anchor);
+  anchor.click();
+  anchor.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function saveImportedTemplates(templates) {
+  const next = [...templates, ...importedTemplates].slice(0, 50);
+  const serialized = JSON.stringify(next);
+  store.set(TEMPLATE_STORAGE_KEY, serialized);
+  if (store.get(TEMPLATE_STORAGE_KEY) !== serialized) throw new Error('Template local storage-এ save হয়নি; কিছু space খালি করুন');
+  importedTemplates = next;
+}
+
+$('templateJsonInput').onchange = async (event) => {
+  const file = event.target.files?.[0];
+  event.target.value = '';
+  if (!file) return;
+  try {
+    if (file.size > 128 * 1024) throw new Error('JSON ফাইল সর্বোচ্চ ১২৮KB হতে পারবে');
+    const data = JSON.parse(await file.text());
+    const rawTemplates = data?.format !== TEMPLATE_JSON_FORMAT || data?.version !== TEMPLATE_JSON_VERSION
+      ? null
+      : data.template
+        ? [data]
+        : Array.isArray(data.templates)
+          ? data.templates.map((template) => ({ format: TEMPLATE_JSON_FORMAT, version: TEMPLATE_JSON_VERSION, template }))
+          : null;
+    if (!rawTemplates || !rawTemplates.length || rawTemplates.length > 30) throw new Error('একটি template JSON অথবা সর্বোচ্চ ৩০টি template-এর JSON bundle দিন');
+    const imported = rawTemplates.map((item) => ({
+      ...normalizeTemplateJson(item),
+      id: `local-${newId()}`,
+      custom: true,
+      ownerType: 'local',
+    }));
+    saveImportedTemplates(imported);
+    toast(`${imported.length}টি template import হয়েছে`);
+    if (activeTemplateCategory) await openTemplateCategory(TEMPLATE_CATEGORIES.find((item) => item.id === activeTemplateCategory));
+  } catch (error) {
+    toast(`❌ Import হয়নি: ${error.message}`);
+  }
+};
 async function startProject(selection) {
   const items = (Array.isArray(selection) ? selection : [selection]).filter(Boolean);
   if (!items.length) return;
@@ -473,6 +532,12 @@ async function openTemplateCategory(category) {
       $('templateMessage').textContent = `Cloud template লোড হয়নি: ${error.message}`;
     }
   }
+  const localTemplates = importedTemplates.filter((template) => category.id === 'community' || template.category === category.id);
+  templates = [...localTemplates, ...templates];
+  const importCard = el('article', { className: 'template-create-card template-json-tools' },
+    el('b', { textContent: 'JSON Template' }),
+    el('span', { textContent: 'নিজের JSON template import করুন বা যেকোনো style-এর JSON export করে share করুন।' }),
+    el('button', { type: 'button', className: 'ghost small', textContent: 'JSON Import', onclick: () => $('templateJsonInput').click() }));
   const cards = templates.map((template) => {
     const categoryName = TEMPLATE_CATEGORIES.find((item) => item.id === template.category)?.title || 'Community';
     const use = el('button', { type: 'button', className: 'template-use primary small', textContent: 'এই template নিন', onclick: () => launchTemplate(template) });
@@ -484,6 +549,10 @@ async function openTemplateCategory(category) {
     const previewColor = template.style?.highlight;
     if (typeof previewColor === 'string' && /^#[\da-f]{3,8}$/i.test(previewColor)) preview.querySelector('i').style.background = `linear-gradient(90deg,${previewColor},#ffffff)`;
     const card = el('article', { className: 'template-option' }, preview, content, use);
+    card.append(el('button', {
+      type: 'button', className: 'mini template-json-export', textContent: 'JSON Export',
+      onclick: () => downloadTemplateJson(template),
+    }));
     if (template.custom && template.ownerType === 'mine') {
       if (template.published) card.append(el('button', {
         type: 'button', className: 'mini template-publish-toggle',
@@ -494,6 +563,15 @@ async function openTemplateCategory(category) {
       if (template.hidden) card.classList.add('template-hidden');
     } else if (template.custom && template.ownerType === 'community') {
       card.append(el('button', { type: 'button', className: 'mini template-report', textContent: 'Report', onclick: () => reportTemplate(template.id) }));
+    } else if (template.custom && template.ownerType === 'local') {
+      card.append(el('button', {
+        type: 'button', className: 'mini template-delete', textContent: 'লোকাল থেকে মুছুন',
+        onclick: () => {
+          importedTemplates = importedTemplates.filter((item) => item.id !== template.id);
+          store.set(TEMPLATE_STORAGE_KEY, JSON.stringify(importedTemplates));
+          openTemplateCategory(category);
+        },
+      }));
     }
     return card;
   });
@@ -503,7 +581,7 @@ async function openTemplateCategory(category) {
       el('span', { textContent: 'Editor-এ font, caption ও ratio customize করে নিজের cloud template save করুন।' }),
       el('button', { type: 'button', className: 'ghost small', textContent: 'Custom template তৈরি', onclick: () => launchTemplate(null, false) })));
   }
-  $('templateGallery').replaceChildren(...cards);
+  $('templateGallery').replaceChildren(importCard, ...cards);
   if (!cards.length) $('templateGallery').append(el('p', { className: 'dim', textContent: 'এই category-তে template নেই।' }));
 }
 
@@ -1279,6 +1357,7 @@ function drawLayer(ctx, l, w, h) {
   const px = (Math.min(w, h) * l.size) / 100, cx = l.x * w, cy = l.y * h;
   ctx.save(); ctx.translate(cx, cy); ctx.rotate((l.rotation || 0) * Math.PI / 180);
   ctx.globalAlpha = (l.opacity ?? 100) / 100;
+  if (l.extra) extraTransform(ctx, l.extra, w);
   let bw, bh;
   if (l.type === 'image') {
     bw = (w * l.size) / 100; bh = (bw * l.img.naturalHeight) / l.img.naturalWidth;
@@ -1301,11 +1380,33 @@ function drawLayer(ctx, l, w, h) {
     const align = (l.type === 'text' && l.align) || 'center';
     if (align !== 'center') ctx.textAlign = align;
     const ax = align === 'left' ? -bw / 2 + px * 0.4 : align === 'right' ? bw / 2 - px * 0.4 : 0;
+    let unit = 0;
     lines.forEach((ln, i) => {
       const ly = (i - (lines.length - 1) / 2) * lineGapPx;
-      if (l.type === 'text') { ctx.strokeStyle = l.color === '#000000' ? '#fff' : '#000'; ctx.lineWidth = px * 0.14; ctx.strokeText(ln, ax, ly); }
       ctx.fillStyle = badge ? '#fff' : l.color || '#fff';
-      ctx.fillText(ln, ax, ly);
+      const paint = (str, x, y) => {
+        if (l.type === 'text') { ctx.strokeStyle = l.color === '#000000' ? '#fff' : '#000'; ctx.lineWidth = px * 0.14; ctx.strokeText(str, x, y); }
+        ctx.fillText(str, x, y);
+      };
+      if (!l.units) { paint(ln, ax, ly); return; }
+      const width = ctx.measureText(ln).width, saved = ctx.textAlign;
+      const left = ax - (align === 'center' ? width / 2 : align === 'right' ? width : 0);
+      ctx.textAlign = 'center';
+      let before = '';
+      for (const part of splitUnits(ln, l.units.by)) {
+        const x0 = ctx.measureText(before).width, size = ctx.measureText(part).width;
+        before += part;
+        if (!part.trim()) continue;
+        const v = l.units.at(unit++);
+        ctx.save();
+        ctx.translate(left + x0 + size / 2 + v.x * w, ly + v.y * h);
+        ctx.rotate((v.rotate * Math.PI) / 180); ctx.scale(Math.max(0.001, v.scale), Math.max(0.001, v.scale));
+        extraTransform(ctx, v, w);
+        ctx.globalAlpha *= v.scale <= 0.001 ? 0 : v.opacity;
+        paint(part, 0, 0);
+        ctx.restore();
+      }
+      ctx.textAlign = saved;
     });
     ctx.letterSpacing = '0px';
   }
@@ -1463,14 +1564,18 @@ function frame() {
   $('gl').hidden = !graded;
   if (graded) grader(vid, m);
   const tr = transition(t);
-  const groups = P.design?.mode === 'auto' ? designGroups(P.design, P.lines) : null;
-  const fx = P.design ? videoFx(P.design, groups, t * 1000 + 0.5) : null, move = videoTransform(fx);
+  const shown = (panel === 'json' && designPending?.project === P && designPending.design) || P.design;
+  const groups = shown?.mode === 'auto' ? designGroups(shown, P.lines) : null;
+  const fx = shown ? videoFx(shown, groups, t * 1000 + 0.5) : null, move = videoTransform(fx);
+  const vm = videoMotionAt(t);
+  if (vm) { move.tx += vm.x; move.ty += vm.y; move.scale *= vm.scale; move.rot += vm.rot; }
   const clip = clipAt(P.clips?.[P.activeClipIndex], vid.currentTime);
   vid.style.objectFit = $('gl').style.objectFit = clip.fit === 'fit' ? 'contain' : 'cover';
   const flipX = clip.flipX ? -1 : 1, flipY = clip.flipY ? -1 : 1;
   vid.style.transform = $('gl').style.transform = `scale(${tr.zoom}) translate(${move.tx * 100}%, ${move.ty * 100}%) rotate(${move.rot}deg) scale(${move.scale}) translate(${clip.x * 100}%, ${clip.y * 100}%) rotate(${clip.rotation}deg) scale(${clip.scale * flipX}, ${clip.scale * flipY})`;
   vid.style.filter = $('gl').style.filter = fx ? `brightness(${fx.brightness}) contrast(${fx.contrast}) saturate(${fx.saturation})` : '';
-  if (needsMatte(P.design)) {
+  vid.style.opacity = $('gl').style.opacity = vm ? vm.opacity : '';
+  if (needsMatte(shown)) {
     if (matte.segmenter && vid.readyState >= 2) updateMatte(w, h, move);
     else if (!matte.loading) loadMatte().catch((e) => toast(`❌ ${e.message}`));
   } else matte.canvas = null;
@@ -1480,8 +1585,8 @@ function frame() {
   drawVignette(vctx, w, h);
   P.layers.forEach((l, i) => { if (!l.timelineHidden && t >= l.start && t <= l.end) boxes.push({ ...drawLayer(vctx, layerAt(l, t), w, h), target: i }); });
   const line = P.lines.find((l) => t >= l[0].s && t <= l[l.length - 1].e);
-  if (P.design) drawDesign(vctx, P.design, P.lines, t, w, h);
-  else if (line) boxes.push({ ...drawCaption(vctx, style, line, t, style.x * w, style.y * h, w, h), target: 'cap' });
+  if (shown) drawDesign(vctx, shown, P.lines, t, w, h);
+  else if (line) boxes.push({ ...(P.capMotion ? drawMotionCaption(vctx, line, t, w, h) : drawCaption(vctx, style, line, t, style.x * w, style.y * h, w, h)), target: 'cap' });
   if (!unlocked()) boxes.push({ ...drawMark(vctx, w, h, P.wm), target: 'wm' });
   if (tr.color) { vctx.globalAlpha = tr.alpha; vctx.fillStyle = tr.color; vctx.fillRect(0, 0, w, h); vctx.globalAlpha = 1; }
 }
@@ -1855,7 +1960,7 @@ const PANELS = {
     ...(P.music ? [
       slider('গানের আওয়াজ', P.music.volume, 0, 1, 0.05, (v) => (P.music.volume = v)),
       el('label', { className: 'row' }, el('input', { type: 'checkbox', checked: P.music.duck, onchange: (e) => (P.music.duck = e.target.checked) }), el('span', { className: 'wide', textContent: 'কথা বলার সময় গান আস্তে হবে' })),
-      ghost('গান সরান', () => { P.music = null; $('music').removeAttribute('src'); drawTimeline(); redo(); }),
+      ghost('গান সরান', () => { P.music = null; if ($('music').src.startsWith('blob:')) URL.revokeObjectURL($('music').src); $('music').removeAttribute('src'); drawTimeline(); redo(); }),
     ] : []),
     slider('আসল আওয়াজ', P.edit.volume, 0, 2, 0.1, (v) => (P.edit.volume = v)),
   ],
@@ -1870,7 +1975,7 @@ const PANELS = {
           el('input', { type: 'range', min: 0, max: 2, step: 0.1, value: v.volume, oninput: (e) => (v.volume = +e.target.value) }),
           el('button', { className: 'mini', textContent: v.muted ? '🔇' : '🔊', title: v.muted ? 'Unmute audio track' : 'Mute audio track', onclick: () => { v.muted = !v.muted; drawTimeline(); openPanel('voice'); } }),
           el('button', { className: 'mini', textContent: '⧉', title: 'Duplicate audio track', onclick: () => duplicateAudioTrack(i) }),
-          el('button', { className: 'mini', textContent: '✕', onclick: () => { v.audio.pause(); P.voices.splice(i, 1); drawTimeline(); redo(); } })),
+          el('button', { className: 'mini', textContent: '✕', onclick: () => { v.audio.pause(); if (v.audio.src.startsWith('blob:')) URL.revokeObjectURL(v.audio.src); P.voices.splice(i, 1); drawTimeline(); redo(); } })),
         el('div', { className: 'row' }, el('span', { textContent: 'Track order' }),
           el('button', { className: 'mini', textContent: '↑', title: 'Move audio track up', disabled: i === 0, onclick: () => moveAudioTrack(i, -1) }),
           el('button', { className: 'mini', textContent: '↓', title: 'Move audio track down', disabled: i === P.voices.length - 1, onclick: () => moveAudioTrack(i, 1) })),
@@ -2506,6 +2611,7 @@ async function markCues(dir, width, height, start, end, check) {
 /** caption strip-এর ছবিগুলো (animation সহ) */
 async function captionCues(dir, width, height, start, end, check) {
   if (P.design) return designCues(dir, width, height, start, end, check);
+  if (P.capMotion) return motionCaptionCues(dir, width, height, start, end, check);
   const probe = el('canvas').getContext('2d');
   const band = bandHeight(probe, style, P.lines, width, height);
   const canvas = el('canvas', { width, height: band }), ctx = canvas.getContext('2d');
@@ -2520,6 +2626,23 @@ async function captionCues(dir, width, height, start, end, check) {
   }
   // strip-এর কেন্দ্র frame-এর কোথায় বসবে (-1..1, ওপর = +1)
   return { cues, blank, x: style.x * 2 - 1, y: 1 - style.y * 2 };
+}
+/** caption motion: পুরো frame-এর ছবি, যাতে নড়লে কেটে না যায় */
+async function motionCaptionCues(dir, width, height, start, end, check) {
+  const canvas = el('canvas', { width, height }), ctx = canvas.getContext('2d');
+  const blank = check(await savePng(canvas, dir, 'capblank.png'));
+  const step = (1000 / Math.min(+$('fps').value, 60)) * P.edit.speed, cues = [];
+  let i = 0;
+  for (const line of P.lines) {
+    const from = Math.max(start, line[0].s) * 1000, to = Math.min(end, line[line.length - 1].e) * 1000;
+    for (let t = from; t < to; t += step) {
+      if (i % 10 === 0) progress('Caption আঁকা হচ্ছে', ((t / 1000 - start) / (end - start)) * 100);
+      ctx.clearRect(0, 0, width, height);
+      drawMotionCaption(ctx, line, t / 1000, width, height);
+      cues.push({ s: Math.round(t - start * 1000), e: Math.round(Math.min(t + step, to) - start * 1000), path: check(await savePng(canvas, dir, `c${i++}.png`)) });
+    }
+  }
+  return { cues, blank, x: 0, y: 0 };
 }
 /** JSON design: পুরো frame-এর ছবি, তাই যেকোনো জায়গায় text বসতে পারে */
 async function designCues(dir, width, height, start, end, check) {
@@ -2660,7 +2783,7 @@ $('exportStart').onclick = () => {
   const audio = await buildAudio(me, check((await Media.ensureDir({ name: `mix-${P.job}` })).path), start, end, check);
   const layers = await layerCues(dir, width, height, start, end, check);
   const captions = await captionCues(dir, width, height, start, end, check);
-  const effects = videoSamples(P.design, P.lines, start, end, P.edit.speed, +$('fps').value);
+  const effects = exportEffects(start, end, P.edit.speed, +$('fps').value);
   const mark = unlocked() ? null : await markCues(dir, width, height, start, end, check);
   const renderClips = clipLayout().flatMap((entry, index, entries) => {
     const from = Math.max(start, entry.start), to = Math.min(end, entry.end);

@@ -662,7 +662,7 @@ async function saveDesignFile(design) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-let designPrompt = '', designBusy = false;
+let designPrompt = '', designBusy = false, designPending = null; // AI-র design, ব্যবহারকারী যোগ না করা পর্যন্ত
 /** message → Worker AI → JSON → যাচাই → apply */
 async function askDesign(message, onDone) {
   if (designBusy) return;
@@ -670,7 +670,8 @@ async function askDesign(message, onDone) {
   designBusy = true; openPanel('json');
   const project = P;
   try {
-    let current = P.design ? JSON.stringify(P.design) : '';
+    const base = designPending?.project === P ? designPending.design : P.design;
+    let current = base ? JSON.stringify(base) : '';
     if (current.length > 12000) current = '';
     let error = '', design = null;
     // ভুল JSON এলে error জানিয়ে আরেকবার
@@ -683,7 +684,8 @@ async function askDesign(message, onDone) {
     }
     if (P !== project) return;
     if (!design) throw new Error(error);
-    P.design = design; designText = pretty(design);
+    designPending = { project, design }; designText = pretty(design);
+    seekProjectTime(0, false);
     onDone();
   } catch (e) { toast('❌ ' + e.message); }
   finally { designBusy = false; if (panel === 'json') openPanel('json'); }
@@ -720,7 +722,7 @@ async function startTracking(x, y) {
 function designPanel() {
   const ask = el('textarea', { rows: 3, placeholder: 'যেমন: প্রতিটা অক্ষর উপর থেকে ঘুরে পড়বে, active শব্দ হলুদ glow, পেছনে gradient box', value: designPrompt, oninput: () => (designPrompt = ask.value) });
   ask.style.cssText = 'width:100%;user-select:text';
-  const send = el('button', { className: 'primary', disabled: designBusy, textContent: designBusy ? 'AI বানাচ্ছে…' : '✨ AI দিয়ে বানান / বদলান', onclick: () => askDesign(designPrompt, () => toast('Design তৈরি ✅ Play করে দেখুন')) });
+  const send = el('button', { className: 'primary', disabled: designBusy, textContent: designBusy ? 'AI বানাচ্ছে…' : '✨ AI দিয়ে বানান / বদলান', onclick: () => askDesign(designPrompt, () => toast('Preview তৈরি। পছন্দ হলে "যোগ করুন" চাপুন')) });
   const box = el('textarea', { rows: 12, spellcheck: false, placeholder: 'এখানে design JSON লিখুন বা paste করুন…', value: designText || (P.design ? pretty(P.design) : ''), oninput: () => (designText = box.value) });
   box.style.cssText = 'width:100%;font:12px monospace;white-space:pre;user-select:text';
   const msg = el('p', { className: 'err' });
@@ -745,7 +747,15 @@ function designPanel() {
     at, el('span', { textContent: 'ms' }), ...[['+1f', 1000 / 30], ['+100', 100]].map(([t, d]) => el('button', { className: 'mini', textContent: t, onclick: () => go(projectTime() * 1000 + d) })),
     el('button', { className: 'mini', textContent: 'Copy', onclick: () => copyText(at.value) }));
   return [
-    ask, send, ...trackControls(), dim('চালু design থাকলে AI সেটাই বদলাবে। যেমন: "আরও ধীরে", "রং নীল করো"।'),
+    ask, send,
+    ...(designPending?.project === P ? [
+      dim(`Preview: ${designPending.design.name} (এখনো যোগ হয়নি)`),
+      el('div', { className: 'btnrow' },
+        ghost('▶ Preview', () => { seekProjectTime(0, false); vid.play(); }),
+        ghost('✅ যোগ করুন', () => { use(designPending.design); designPending = null; openPanel('json'); }),
+        ghost('✕ বাতিল', () => { designPending = null; designText = ''; openPanel('json'); })),
+    ] : []),
+    ...trackControls(), dim('চালু design থাকলে AI সেটাই বদলাবে। যেমন: "আরও ধীরে", "রং নীল করো"।'),
     dim(P.design ? `✅ চালু আছে: ${P.design.name} (${P.design.mode})` : 'JSON দিয়ে ms অনুযায়ী text, position, animation ঠিক করুন।'),
     box, msg,
     ghost('▶ Apply', () => { const d = read(); if (d) { use(d); openPanel('json'); } }),

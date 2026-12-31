@@ -10,7 +10,7 @@ function historyAsset(blob, buffer) {
   return id;
 }
 const state = () => ({
-  lines: P.lines, edit: P.edit, style, design: P.design || null, tracks: P.tracks || {},
+  lines: P.lines, edit: P.edit, style, design: P.design || null, videoMotion: P.videoMotion || null, capMotion: P.capMotion || null, tracks: P.tracks || {},
   clips: P.clips?.map(({ frames, ...clip }) => ({ ...clip, local: clip.path })) || [],
   selectedClipId: P.selectedClipId, activeClipIndex: P.activeClipIndex,
   name: P.name, wm: P.wm,
@@ -36,24 +36,38 @@ function save(force) {
       t, volume, muted: !!muted, blob, name, trimStart, trimEnd, fadeIn: fadeIn || 0, fadeOut: fadeOut || 0,
     })), font: P.fontBlob && { blob: P.fontBlob, id: P.fontId, name: P.fontName } })).catch(() => { saved = ''; toast('Draft save হয়নি'); });
 }
+// clip শুধু select/play করলে undo history-তে নতুন ধাপ হবে না
+const editKey = (json) => JSON.stringify({ ...JSON.parse(json), selectedClipId: 0, activeClipIndex: 0 });
+let travelling = false, pointerHeld = false;
+function record(now) {
+  if (editKey(now) !== editKey(last)) { undo.push(last); if (undo.length > 50) undo.shift(); redos = []; }
+  last = now;
+}
+// প্রতিটা tap/drag/change শেষ হওয়া মাত্র আলাদা ধাপ
+function commit() {
+  if (!P || P.loading || P.job !== job_ || task || grab || travelling || pointerHeld || screen !== 'editor') return;
+  record(seen = JSON.stringify(state()));
+}
+document.addEventListener('pointerdown', () => (pointerHeld = true), true);
+for (const type of ['pointerup', 'pointercancel']) document.addEventListener(type, () => { pointerHeld = false; setTimeout(commit); }, true);
+document.addEventListener('change', () => setTimeout(commit), true);
 function tick() {
-  if (!P || P.loading || task || grab || !vid.paused || screen !== 'editor') return;
+  if (!P || P.loading || task || grab || travelling || pointerHeld || !vid.paused || screen !== 'editor') return;
   if (P.job !== job_) {
     job_ = P.job; undo = []; redos = []; saved = '';
     historyAssets = new Map(); historyAssetIds = new WeakMap();
     last = seen = JSON.stringify(state());
   }
   const now = JSON.stringify(state());
-  if (now !== last && now === seen) { undo.push(last); if (undo.length > 50) undo.shift(); redos = []; last = now; }
+  if (now === seen) record(now);
   seen = now; save();
 }
 setInterval(tick, 700);
 document.addEventListener('visibilitychange', () => document.hidden && save(true));
 
 async function travel(from, to) {
-  tick();
-  const now = JSON.stringify(state());
-  if (now !== last) { undo.push(last); redos = []; last = now; }
+  if (travelling) return;
+  vid.pause(); pointerHeld = false; tick(); commit();
   if (!from().length) return;
   const s = JSON.parse(from().at(-1));
   const musicAsset = s.music && historyAssets.get(s.music.assetId);
@@ -62,6 +76,8 @@ async function travel(from, to) {
   if (s.music && !musicAsset?.blob) return toast('Undo history-এর audio আর পাওয়া যাচ্ছে না');
   if (voiceAssets.some((asset) => !asset?.blob || !asset.buffer)) return toast('Undo history-এর voice recording আর পাওয়া যাচ্ছে না');
   if (s.font && !fontBlob) return toast('Undo history-এর font আর পাওয়া যাচ্ছে না');
+  travelling = true;
+  try {
   to().push(last); last = seen = from().pop();
   const playhead = projectTime();
   $('music').pause();
@@ -71,7 +87,7 @@ async function travel(from, to) {
     voice.audio.pause();
     if (voice.audio.src.startsWith('blob:')) URL.revokeObjectURL(voice.audio.src);
   }
-  P.lines = s.lines; P.design = s.design; P.tracks = s.tracks; P.name = s.name; P.wm = s.wm;
+  P.lines = s.lines; P.design = s.design; P.videoMotion = s.videoMotion; P.capMotion = s.capMotion; P.tracks = s.tracks; P.name = s.name; P.wm = s.wm;
   designText = ''; P.edit = s.edit; style = { ...s.style }; P.layers = await layersFrom(s.layers); P.sel = P.pick = -1;
   P.music = s.music ? { ...s.music, ...musicAsset } : null;
   if (P.music) $('music').src = URL.createObjectURL(P.music.blob);
@@ -94,6 +110,7 @@ async function travel(from, to) {
     seekProjectTime(time, false);
   }
   applyLook(); fit(); drawTimeline(); if (panel) openPanel(panel);
+  } finally { travelling = false; }
 }
 const select = (id, opts, def) => {
   const n = el('select', { id }, ...opts.map(([v, t]) => el('option', { value: v, textContent: t })));

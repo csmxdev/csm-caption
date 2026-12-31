@@ -262,7 +262,7 @@ test('Worker caption polish fixes punctuation without changing word timing', asy
 
 const customTemplate = {
   name: 'My Reel', description: 'Bold captions', category: 'short',
-  style: { template: 'hormozi', font: 'CsmAnek', color: '#ffffff', highlight: '#ffee00', anim: 'pop', size: 10, x: 0.5, y: 0.75, per: 3, letter: 0, word: 0.3, lineGap: 1.4, stroke: 0.2, strokeColor: '#000000', shadow: null, shadowColor: '' },
+  style: { template: 'hormozi', font: 'CsmAnek', color: '#ffffff', highlight: '#ffee00', anim: 'pop', size: 10, x: 0.5, y: 0.75, per: 3, letter: 0, word: 0.3, lineGap: 1.4, stroke: 0.2, strokeColor: '#000000', shadow: null, shadowColor: '', panel: 'glass', mode: 'word', glow: '#22e7ff', wordBox: ['#7c3aed', '#ec4899'], entryDir: 'up', entryMotion: 'fall', entryStagger: 'word', entrySpeed: 1.5 },
   edit: { ratio: '9:16', intro: 'zoom', outro: 'black' },
 };
 
@@ -272,7 +272,11 @@ test('custom templates sync privately and publish immediately to the community g
   const privateResponse = await request(env, '/api/templates', { body: JSON.stringify({ op: 'save', id, template: customTemplate }) });
   assert.equal(privateResponse.status, 200);
   const privateList = await request(env, '/api/templates', { method: 'GET', body: undefined });
-  assert.equal((await privateList.json()).mine[0].name, 'My Reel');
+  const privateTemplate = (await privateList.json()).mine[0];
+  assert.equal(privateTemplate.name, 'My Reel');
+  assert.deepEqual(privateTemplate.style.wordBox, ['#7c3aed', '#ec4899']);
+  assert.equal(privateTemplate.style.entryMotion, 'fall');
+  assert.equal(privateTemplate.style.entrySpeed, 1.5);
   assert.equal((await (await request(env, '/api/templates', { method: 'GET', body: undefined })).json()).community.length, 0);
 
   const publicResponse = await request(env, '/api/templates', { body: JSON.stringify({ op: 'save', id, template: customTemplate, publish: true }) });

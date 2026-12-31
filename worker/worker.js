@@ -268,6 +268,11 @@ const TEMPLATE_FONTS = new Set(['auto', 'CsmHind', 'CsmBaloo', 'CsmSerif', 'CsmA
 const TEMPLATE_RATIOS = new Set(['original', '9:16', '1:1', '4:5', '16:9']);
 const TEMPLATE_ANIMS = new Set(['auto', 'pop', 'bounce', 'slide', 'fade', 'karaoke', 'typewriter', 'none']);
 const TEMPLATE_TRANSITIONS = new Set(['none', 'black', 'white', 'zoom']);
+const TEMPLATE_PANELS = new Set(['auto', 'none', 'soft', 'bar', 'glass', 'paper']);
+const TEMPLATE_MODES = new Set(['auto', 'line', 'word', 'reveal']);
+const TEMPLATE_ENTRY_DIRS = new Set(['none', 'up', 'down', 'left', 'right', 'zoom']);
+const TEMPLATE_ENTRY_MOTIONS = new Set(['', 'fade', 'slide', 'fall', 'fly', 'spin', 'pop']);
+const TEMPLATE_ENTRY_STAGGERS = new Set(['line', 'word']);
 const templateId = (id) => /^[a-f0-9]{32}$/.test(id || '');
 const templateColor = (value) => typeof value === 'string' && /^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(value);
 function boundedNumber(value, min, max, fallback) {
@@ -284,8 +289,17 @@ function templateRecord(body) {
   if (!TEMPLATE_STYLES.has(style.template) || !TEMPLATE_FONTS.has(style.font) && !/^CsmUploaded[a-f0-9]{32}$/.test(style.font || '') || !TEMPLATE_ANIMS.has(style.anim))
     return null;
   const color = (key) => style[key] === '' || style[key] == null ? '' : templateColor(style[key]) ? style[key] : null;
-  const colors = Object.fromEntries(['color', 'highlight', 'strokeColor', 'shadowColor'].map((key) => [key, color(key)]));
+  const colors = Object.fromEntries(['color', 'highlight', 'strokeColor', 'shadowColor', 'glow'].map((key) => [key, color(key)]));
   if (Object.values(colors).some((item) => item === null)) return null;
+  const wordBox = style.wordBox === undefined ? undefined
+    : style.wordBox === '' ? ''
+      : Array.isArray(style.wordBox) && style.wordBox.length === 2 && style.wordBox.every(templateColor) ? style.wordBox : null;
+  if (wordBox === null
+    || style.panel != null && !TEMPLATE_PANELS.has(style.panel)
+    || style.mode != null && !TEMPLATE_MODES.has(style.mode)
+    || style.entryDir != null && !TEMPLATE_ENTRY_DIRS.has(style.entryDir)
+    || style.entryMotion != null && !TEMPLATE_ENTRY_MOTIONS.has(style.entryMotion)
+    || style.entryStagger != null && !TEMPLATE_ENTRY_STAGGERS.has(style.entryStagger)) return null;
   const result = {
     name: cleanTemplateText(value.name, 32),
     description: cleanTemplateText(value.description, 100),
@@ -300,6 +314,9 @@ function templateRecord(body) {
       stroke: style.stroke == null ? null : boundedNumber(style.stroke, 0, 0.4, 0),
       strokeColor: colors.strokeColor, shadow: style.shadow == null ? null : boundedNumber(style.shadow, 0, 0.8, 0),
       shadowColor: colors.shadowColor,
+      panel: style.panel, mode: style.mode, glow: colors.glow, wordBox,
+      entryDir: style.entryDir, entryMotion: style.entryMotion, entryStagger: style.entryStagger,
+      entrySpeed: style.entrySpeed == null ? undefined : boundedNumber(style.entrySpeed, 0.5, 2, 1),
     },
     edit: {
       ratio: TEMPLATE_RATIOS.has(edit.ratio) ? edit.ratio : 'original',
@@ -497,9 +514,11 @@ async function design(env, uid, admin, req) {
 }
 
 const MOTION = `You convert an animation request (Bangla, Banglish or English) into JSON keyframes for ONE element (text, photo or sticker).
-Format: {"name":"short Bangla name","duration":ms,"keyframes":[{"at":ms,"x":0,"y":0,"scale":1,"rotate":0,"opacity":1,"ease":"inout"}]}
+Format: {"name":"short Bangla name","duration":ms,"keyframes":[{"at":ms,"x":0,"y":0,"scale":1,"rotate":0,"opacity":1,"scaleX":1,"scaleY":1,"skewX":0,"skewY":0,"flipX":0,"flipY":0,"blur":0,"ease":"inout"}]}
 x,y = offset from the element's resting place as a fraction of the frame. x positive = right (ডানে), x negative = left (বামে). y negative = above (উপরে), y positive = below (নিচে). Off screen is about 1.
-"upor theke niche porbe" = starts at y -0.8 and ends at y 0. rotate = degrees, positive = clockwise. scale and opacity are multipliers. ease: linear,in,out,inout,back,elastic,spring,bounce,step; the ease on a keyframe is how you arrive at it.
+"upor theke niche porbe" = starts at y -0.8 and ends at y 0. rotate = degrees, positive = clockwise. scale and opacity are multipliers. scaleX,scaleY = stretch and squash multipliers. skewX,skewY = slant in degrees. flipX,flipY = 3D-like flip angle in degrees. blur = 0 to 60 pixels. Use any number of keyframes up to 200 for shake, pulse, glitch, wave or typewriter effects.
+For text that should animate letter by letter or word by word, add top level "by":"letter" or "word" and "stagger":ms between units; keyframes then describe ONE unit.
+ease: linear,in,out,inout,back,elastic,spring,bounce,step or a cubic bezier array [x1,y1,x2,y2]; the ease on a keyframe is how you arrive at it.
 Rules: do every step the user names, in the same order, and add no step they did not ask for. A value stays unchanged until its next keyframe is reached, moving toward it gradually, so to hold still repeat the same value at both ends of the pause. Include every property that changes in the first keyframe at at=0. If the user gives a time or angle, use it exactly. Reply with JSON only.
 Example request: উপর থেকে পড়বে তারপর ডানে যাবে তারপর fade হবে
 Example reply: {"name":"পড়ে ডানে fade","duration":3000,"keyframes":[{"at":0,"x":0,"y":-0.8,"opacity":1},{"at":1000,"x":0,"y":0,"ease":"bounce"},{"at":2200,"x":0.35,"opacity":1,"ease":"inout"},{"at":3000,"opacity":0}]}`;
