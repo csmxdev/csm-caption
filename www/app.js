@@ -22,6 +22,88 @@ const icon = (n) => `<svg class="i" viewBox="0 0 24 24"><path d="${ICONS[n]}"/><
 
 const DEFAULT_STYLE = { template: 'hormozi', font: 'auto', color: '', highlight: '', anim: 'auto', size: 8, x: 0.5, y: 0.76, per: 3, letter: 0, word: 0.3, lineGap: 1.45, stroke: null, strokeColor: '', shadow: null, shadowColor: '' };
 const newEdit = (end) => ({ start: 0, end, speed: 1, volume: 1, ratio: 'original', filter: 'none', enhance: null, enhanceAmount: 80, adjust: {}, intro: 'none', outro: 'none' });
+const DEFAULT_CLIP_TRANSFORM = Object.freeze({ x: 0, y: 0, scale: 1, rotation: 0, flipX: false, flipY: false, fit: 'fill' });
+const clipTransform = (clip) => {
+  const value = clip?.transform || {};
+  const numeric = (key, fallback) => Number.isFinite(Number(value[key])) ? Number(value[key]) : fallback;
+  return {
+    x: clamp(numeric('x', 0), -1, 1),
+    y: clamp(numeric('y', 0), -1, 1),
+    scale: clamp(numeric('scale', 1), 0.25, 4),
+    rotation: ((numeric('rotation', 0) + 180) % 360 + 360) % 360 - 180,
+    flipX: value.flipX === true,
+    flipY: value.flipY === true,
+    fit: value.fit === 'fit' ? 'fit' : 'fill',
+  };
+};
+const clipTransition = (clip) => {
+  const value = clip?.transition || {};
+  const kind = (key) => value[key] === 'black' || value[key] === 'white' ? value[key] : 'none';
+  const duration = Number(value.duration);
+  return { intro: kind('intro'), outro: kind('outro'), duration: clamp(Number.isFinite(duration) ? duration : 0.6, 0.1, 2) };
+};
+const selectedClip = () => P.clips?.find((clip) => clip.id === P.selectedClipId) || P.clips?.[P.activeClipIndex];
+const CLIP_KEYFRAME_FIELDS = ['x', 'y', 'scale', 'rotation', 'volume'];
+function clipAt(clip, sourceTime) {
+  const base = { ...clipTransform(clip), volume: clip?.volume ?? 1 };
+  const keys = (clip?.keyframes || []).filter((key) => Number.isFinite(key.t)).sort((a, b) => a.t - b.t);
+  if (!keys.length) return base;
+  if (sourceTime < keys[0].t) return base;
+  if (sourceTime > keys.at(-1).t) {
+    return { ...base, ...Object.fromEntries(CLIP_KEYFRAME_FIELDS.map((key) => [key, keys.at(-1)[key] ?? base[key]])) };
+  }
+  let left = keys[0], right = keys.at(-1);
+  for (const key of keys) {
+    if (key.t <= sourceTime) left = key;
+    if (key.t >= sourceTime) { right = key; break; }
+  }
+  if (left === right || right.t <= left.t) return { ...base, ...Object.fromEntries(CLIP_KEYFRAME_FIELDS.map((key) => [key, left[key] ?? base[key]])) };
+  let progress = clamp((sourceTime - left.t) / (right.t - left.t), 0, 1);
+  if (left.easing === 'ease-in') progress *= progress;
+  else if (left.easing === 'ease-out') progress = 1 - (1 - progress) ** 2;
+  else if (left.easing === 'ease-in-out') progress = progress < 0.5 ? 2 * progress ** 2 : 1 - ((-2 * progress + 2) ** 2) / 2;
+  return {
+    ...base,
+    ...Object.fromEntries(CLIP_KEYFRAME_FIELDS.map((key) => {
+      const from = left[key] ?? base[key], to = right[key] ?? base[key];
+      let delta = to - from;
+      if (key === 'rotation') delta = ((delta + 180) % 360 + 360) % 360 - 180;
+      const value = from + delta * progress;
+      return [key, key === 'rotation' ? ((value + 180) % 360 + 360) % 360 - 180 : value];
+    })),
+  };
+}
+function clipSourceTime(clip, time = projectTime()) {
+  const entry = clipLayout().find((item) => item.clip.id === clip.id);
+  return entry ? clip.in + time - entry.start : clip.in;
+}
+function upsertClipKeyframe(clip, sourceTime = clipSourceTime(clip)) {
+  if (sourceTime < clip.in - 0.001 || sourceTime > clip.out + 0.001) throw new Error('Playhead-টি clip-এর সময়সীমার মধ্যে রাখুন');
+  clip.keyframes ||= [];
+  const existing = clip.keyframes.find((key) => Math.abs(key.t - sourceTime) < 0.04);
+  if (existing) return existing;
+  const values = clipAt(clip, sourceTime);
+  const keyframe = { t: sourceTime, easing: clip.keyframeEasing || 'linear', ...Object.fromEntries(CLIP_KEYFRAME_FIELDS.map((key) => [key, values[key]])) };
+  clip.keyframes.push(keyframe);
+  clip.keyframes.sort((a, b) => a.t - b.t);
+  return keyframe;
+}
+function updateClipTransform(clip, changes) {
+  clip.transform = { ...clipTransform(clip), ...changes };
+  clip.transform = clipTransform(clip);
+}
+function setClipTransformAt(clip, sourceTime, changes) {
+  const frame = clip.keyframes?.length ? upsertClipKeyframe(clip, sourceTime) : null;
+  updateClipTransform(clip, changes);
+  if (frame) {
+    for (const key of ['x', 'y', 'scale', 'rotation']) if (key in changes) frame[key] = clip.transform[key];
+  }
+}
+function setClipVolumeAt(clip, sourceTime, volume) {
+  const frame = clip.keyframes?.length ? upsertClipKeyframe(clip, sourceTime) : null;
+  clip.volume = volume;
+  if (frame) frame.volume = volume;
+}
 let P = null; // চলমান project
 let style = { ...DEFAULT_STYLE };
 try { Object.assign(style, JSON.parse(store.get('style2') || '{}')); } catch {}
@@ -39,6 +121,7 @@ function show(name, push = true) {
 }
 window.onpopstate = (e) => {
   if (screen === 'lock') return;
+  if (screen === 'picker' && pickerCancel) { const cancel = pickerCancel; pickerCancel = null; cancel(); }
   if (!$('saveTemplateDialog').hidden) { $('saveTemplateDialog').hidden = true; history.pushState({ name: screen }, ''); return; }
   if (!$('templateSetup').hidden) { $('templateSetup').hidden = true; history.pushState({ name: screen }, ''); return; }
   if (!$('exportSetup').hidden) { $('exportSetup').hidden = true; history.pushState({ name: screen }, ''); return; }
@@ -184,7 +267,7 @@ $('openSettings').onclick = () => show('settings');
 $('logout').onclick = signOut;
 
 /* ---------- নিজস্ব picker ---------- */
-let pickType = 'video', offset = 0, onPick = null, pickRun = 0, pickerItems = [];
+let pickType = 'video', offset = 0, onPick = null, pickRun = 0, pickerItems = [], pickerCancel = null;
 let multiPickAllowed = false, multiPickMode = false, selectedMedia = new Map();
 function pickerMultiState() {
   $('multiActions').hidden = !multiPickAllowed;
@@ -433,7 +516,7 @@ async function launchTemplate(template, autoCaption = true) {
   try {
     const { path } = await Media.open({ uri: item.uri, slot: 'video' });
     if (template) Object.assign(style, DEFAULT_STYLE, template.style);
-    const clip = { id: newId(), uri: item.uri, path, src: Cap.convertFileSrc(path), name: item.name, thumb: item.thumb, sourceDuration: item.duration, in: 0, out: item.duration };
+    const clip = { id: newId(), uri: item.uri, path, src: Cap.convertFileSrc(path), name: item.name, thumb: item.thumb, size: item.size || 0, sourceDuration: item.duration, in: 0, out: item.duration, volume: 1, muted: false };
     P = {
       uri: item.uri, name: item.name, job: newId(), path, src: clip.src, thumb: item.thumb,
       duration: item.duration, lines: [], edit: { ...newEdit(item.duration), ...(template?.edit || {}) },
@@ -482,7 +565,12 @@ function seekProjectTime(time, resume = !vid.paused) {
   const entry = entries.find((item) => target < item.end - 0.001) || entries.at(-1);
   if (!entry) return;
   const clip = entry.clip, sourceTime = clamp(clip.in + target - entry.start, clip.in, clip.out - 0.01);
-  if (P.loadedClipId === clip.id) { P.activeClipIndex = entry.index; vid.currentTime = sourceTime; return; }
+  if (P.loadedClipId === clip.id) {
+    P.activeClipIndex = entry.index;
+    vid.currentTime = sourceTime;
+    if (resume) vid.play().catch(() => {});
+    return;
+  }
   vid.pause();
   P.activeClipIndex = entry.index;
   P.path = clip.path; P.src = clip.src;
@@ -544,6 +632,16 @@ function splitVideoClip(clip, time) {
   if (!entry || time <= entry.start + 0.25 || time >= entry.end - 0.25) return false;
   const sourceSplit = clip.in + time - entry.start;
   const right = { ...clip, id: newId(), in: sourceSplit };
+  if (clip.keyframes?.length) {
+    const values = clipAt(clip, sourceSplit);
+    const easing = clip.keyframes.filter((key) => key.t <= sourceSplit).at(-1)?.easing || 'linear';
+    const boundary = { t: sourceSplit, easing, ...Object.fromEntries(CLIP_KEYFRAME_FIELDS.map((key) => [key, values[key]])) };
+    clip.keyframes = [...clip.keyframes.filter((key) => key.t < sourceSplit), boundary];
+    right.keyframes = [{ ...boundary }, ...right.keyframes.filter((key) => key.t > sourceSplit)];
+  }
+  const boundaryFx = clipTransition(clip);
+  clip.transition = { ...boundaryFx, outro: 'none' };
+  right.transition = { ...boundaryFx, intro: 'none' };
   for (const word of P.lines.flat()) {
     if (word.clipId !== clip.id) continue;
     if (word.sourceS >= sourceSplit) word.clipId = right.id;
@@ -592,6 +690,38 @@ function deleteSelectedVideoClip() {
   drawTimeline();
   seekProjectTime(Math.min(removedEntry.start, P.duration - 0.01), false);
 }
+function duplicateSelectedVideoClip() {
+  vid.pause();
+  const index = P.clips.findIndex((clip) => clip.id === P.selectedClipId);
+  const entry = clipLayout().find((item) => item.clip.id === P.selectedClipId);
+  if (index < 0 || !entry) return toast('Duplicate করার জন্য video clip select করুন');
+  if (projectDuration() + entry.duration > 900) return toast('Project সর্বোচ্চ ১৫ মিনিট হতে পারবে');
+  captureClipOwnership();
+  const source = P.clips[index], id = newId(), transition = clipTransition(source);
+  const copy = {
+    ...source, id, keyframes: source.keyframes?.map((key) => ({ ...key })),
+    transition: { ...transition, intro: 'none' },
+  };
+  source.transition = { ...transition, outro: 'none' };
+  for (const line of P.lines) {
+    const words = line.filter((word) => word.clipId === source.id).map((word) => ({ ...word, clipId: id }));
+    line.push(...words);
+    line.sort((a, b) => a.s - b.s);
+  }
+  P.layers.push(...P.layers.filter((layer) => layer.clipId === source.id).map((layer) => ({
+    ...layer, clipId: id, keyframes: layer.keyframes?.map((key) => ({ ...key })),
+  })));
+  const fullEdit = P.edit.start <= 0.001 && P.edit.end >= P.duration - 0.01;
+  if (!fullEdit && entry.end <= P.edit.start) { P.edit.start += entry.duration; P.edit.end += entry.duration; }
+  else if (!fullEdit && entry.end < P.edit.end) P.edit.end += entry.duration;
+  P.clips.splice(index + 1, 0, copy);
+  P.selectedClipId = copy.id;
+  syncClipTimeline();
+  P.activeClipIndex = index + 1;
+  drawTimeline();
+  seekProjectTime(entry.end, false);
+  toast('Clip ও তার captions/overlays duplicate হয়েছে');
+}
 async function insertVideoClip(item, placement = 'playhead') {
   vid.pause();
   if (!P || item.size > 100e6) return toast('ফাইল ১০০MB-এর বেশি');
@@ -615,7 +745,7 @@ async function insertVideoClip(item, placement = 'playhead') {
         insertAt = current.index + 1;
       } else insertAt = time <= current.start + 0.25 ? current.index : current.index + 1;
     }
-    const clip = { id: newId(), uri: item.uri, path, src: Cap.convertFileSrc(path), name: item.name, thumb: item.thumb, sourceDuration: item.duration, in: 0, out: item.duration };
+    const clip = { id: newId(), uri: item.uri, path, src: Cap.convertFileSrc(path), name: item.name, thumb: item.thumb, size: item.size || 0, sourceDuration: item.duration, in: 0, out: item.duration, volume: 1, muted: false };
     const mediaInfo = await Media.frames({ path, count: 18 });
     clip.frames = mediaInfo.frames;
     clip.hasAudio = mediaInfo.hasAudio;
@@ -729,13 +859,28 @@ vid.onloadedmetadata = async () => {
 const toggle = () => {
   if (!vid.paused) return vid.pause();
   const time = projectTime();
-  if (time >= P.edit.end - 0.1 || time < P.edit.start) seekProjectTime(P.edit.start, false);
+  if (P.voices.length) {
+    for (const voice of P.voices) voicePreviewGain(voice.audio);
+  }
+  if (voicePreviewContext?.state === 'suspended') {
+    voicePreviewContext.resume().catch((error) => toast(`❌ Voice preview audio unavailable: ${error.message}`));
+  }
+  setOriginalPreviewVolume(P.edit.volume * (P.clips[P.activeClipIndex]?.muted ? 0 : clipAt(P.clips[P.activeClipIndex], vid.currentTime).volume));
+  if (time >= P.edit.end - 0.1 || time < P.edit.start) {
+    seekProjectTime(P.edit.start, true);
+    return;
+  }
   vid.play();
 };
 $('play').onclick = toggle;
 $('play').innerHTML = icon('play');
 $('mute').innerHTML = icon('sound');
-$('mute').onclick = () => { vid.muted = !vid.muted; $('music').muted = vid.muted; $('mute').innerHTML = icon(vid.muted ? 'mute' : 'sound'); };
+$('mute').onclick = () => {
+  vid.muted = !vid.muted;
+  $('music').muted = vid.muted;
+  P?.voices.forEach((voice) => { voice.audio.muted = vid.muted; });
+  $('mute').innerHTML = icon(vid.muted ? 'mute' : 'sound');
+};
 vid.onplay = () => ($('play').innerHTML = icon('pause'));
 vid.onpause = () => ($('play').innerHTML = icon('play'));
 vid.onended = () => {
@@ -766,8 +911,28 @@ $('scroll').onscroll = () => {
 };
 $('scroll').ontouchstart = () => vid.pause();
 
+function refreshClipQuickTools() {
+  const dock = $('clipQuickTools');
+  if (!dock) return;
+  const clip = selectedClip();
+  dock.replaceChildren();
+  dock.hidden = !clip;
+  if (!clip) return;
+  const add = (label, title, action, danger = false) => {
+    const button = el('button', { type: 'button', className: `clip-quick-tool${danger ? ' danger' : ''}`, textContent: label, title, 'aria-label': title, onclick: action });
+    dock.append(button);
+  };
+  add('✂ Split', 'Playhead-এ selected clip split করুন', splitAtPlayhead);
+  add('↔ Trim', 'Selected clip trim controls খুলুন', () => openPanel('trim'));
+  add('▧ Crop', 'Selected clip-এর Fill/Fit এবং transform controls খুলুন', () => openPanel('transform'));
+  add('⏩ Speed', 'Selected project speed controls খুলুন', () => openPanel('speed'));
+  add('⧉ Duplicate', 'Selected video clip duplicate করুন', duplicateSelectedVideoClip);
+  add('× Delete', 'Selected video clip ripple delete করুন', deleteSelectedVideoClip, true);
+}
+
 function drawTimeline() {
   if (!P) return;
+  refreshClipQuickTools();
   $('track').style.width = P.duration * PPS + 70 + 'px';
   $('film').replaceChildren();
   for (const entry of clipLayout()) {
@@ -788,6 +953,14 @@ function drawTimeline() {
     }
     const name = el('span', { className: 'video-segment-name', textContent: clip.name || `Clip ${entry.index + 1}` });
     segment.append(name);
+    const sourceSpan = Math.max(0.001, clip.out - clip.in);
+    for (const key of clip.keyframes || []) {
+      if (key.t < clip.in || key.t > clip.out) continue;
+      segment.append(el('i', {
+        className: 'video-keyframe-marker', title: `Keyframe · ${clock(entry.start + key.t - clip.in)}`,
+        style: `left:${clamp((key.t - clip.in) / sourceSpan, 0, 1) * 100}%`,
+      }));
+    }
     const startGrip = el('button', { type: 'button', className: 'video-trim-grip start', title: 'Clip শুরু trim' });
     const endGrip = el('button', { type: 'button', className: 'video-trim-grip end', title: 'Clip শেষ trim' });
     startGrip.setAttribute('aria-label', 'Trim clip start');
@@ -877,7 +1050,7 @@ function drawTimeline() {
   if (P.music) tracks.push({ label: 'Music', name: P.music.name || 'Audio track', start: P.edit.start, end: P.edit.end, audio: true, buffer: P.music.buffer, open: () => openPanel('music') });
   P.voices.forEach((voice, i) => tracks.push({
     label: voice.name ? `Audio ${i + 1}` : `Voice ${i + 1}`, name: voice.name || `Voiceover · ${voice.buffer.duration.toFixed(1)}s`, start: voice.t,
-    end: Math.min(P.duration, voice.t + voiceSourceDuration(voice) * P.edit.speed), audio: true, buffer: voice.buffer, voice, open: () => openPanel('voice'),
+    end: Math.min(P.duration, voice.t + voiceTimelineDuration(voice)), audio: true, buffer: voice.buffer, voice, open: () => openPanel('voice'),
   }));
   $('layers').replaceChildren(...tracks.map((track) => {
     const item = el('div', { className: 'layer-track' + (track.selected ? ' selected' : '') + (track.audio ? ' audio-track' : '') });
@@ -895,6 +1068,14 @@ function drawTimeline() {
     bar.style.width = `${Math.max(28, (track.end - track.start) * PPS)}px`;
     if (track.layer) {
       const layer = track.layer;
+      const span = Math.max(0.001, layer.end - layer.start);
+      for (const key of layer.keyframes || []) {
+        if (key.t < 0 || key.t > span) continue;
+        bar.append(el('i', {
+          className: 'layer-keyframe-marker', title: `Keyframe · ${clock(layer.start + key.t)}`,
+          style: `left:${clamp(key.t / span, 0, 1) * 100}%`,
+        }));
+      }
       const startGrip = el('i', { className: 'layer-grip start', 'aria-hidden': 'true' });
       const endGrip = el('i', { className: 'layer-grip end', 'aria-hidden': 'true' });
       bar.append(startGrip, endGrip);
@@ -955,7 +1136,7 @@ function drawTimeline() {
         if (!moved) return;
         voice.t = clamp(initialStart + delta, 0, Math.max(0, P.duration - 0.1));
         bar.style.left = `${voice.t * PPS}px`;
-        bar.style.width = `${Math.max(28, (Math.min(P.duration, voice.t + voiceSourceDuration(voice) * P.edit.speed) - voice.t) * PPS)}px`;
+        bar.style.width = `${Math.max(28, (Math.min(P.duration, voice.t + voiceTimelineDuration(voice)) - voice.t) * PPS)}px`;
       };
       bar.onpointerup = bar.onpointercancel = (event) => {
         if (bar.hasPointerCapture(event.pointerId)) bar.releasePointerCapture(event.pointerId);
@@ -975,6 +1156,7 @@ function drawTimeline() {
   }));
 }
 $('addVideoClip').onclick = () => { vid.pause(); openPicker('video', (items) => insertVideoBatch(items), true); };
+$('duplicateVideoClip').onclick = duplicateSelectedVideoClip;
 $('deleteVideoClip').onclick = deleteSelectedVideoClip;
 $('timelineZoom').oninput = (event) => {
   const anchor = projectTime();
@@ -1037,17 +1219,64 @@ let boxes = []; // এই frame-এ আঁকা জিনিসের জায
 function applyLook() {
   vid.playbackRate = vid.defaultPlaybackRate = P.edit.speed;
   vid.preservesPitch = true;
-  vid.volume = Math.min(P.edit.volume, 1);
+  const clip = P.clips?.[P.activeClipIndex];
+  const transform = clipAt(clip, vid.currentTime);
+  vid.style.objectFit = $('gl').style.objectFit = transform.fit === 'fit' ? 'contain' : 'cover';
+  setOriginalPreviewVolume(P.edit.volume * (clip?.muted ? 0 : transform.volume));
   store.set('style2', JSON.stringify(style));
 }
 
 const STICKERS = ['🔥', '😂', '😍', '👍', '🎉', '💯', '⭐', '❤️', '😮', '👇', '👉', '✅'];
 const BADGES = { subscribe: ['SUBSCRIBE', '#ef4444'], follow: ['+ FOLLOW', '#7c3aed'], new: ['NEW', '#16a34a'], wow: ['WOW!', '#f59e0b'] };
 
+const LAYER_KEYFRAME_FIELDS = ['x', 'y', 'size', 'rotation', 'opacity'];
+const layerKeyframeValues = (layer) => Object.fromEntries(LAYER_KEYFRAME_FIELDS.map((key) => [key, layer[key] ?? (key === 'opacity' ? 100 : key === 'size' ? 9 : 0)]));
+function layerAt(layer, time) {
+  const keys = (layer.keyframes || []).filter((key) => Number.isFinite(key.t)).sort((a, b) => a.t - b.t);
+  if (!keys.length) return layer;
+  const localTime = time - layer.start;
+  const base = layerKeyframeValues(layer);
+  if (localTime < keys[0].t) return { ...layer, ...base };
+  if (localTime > keys.at(-1).t) return { ...layer, ...layerKeyframeValues(keys.at(-1)) };
+  let left = keys[0], right = keys.at(-1);
+  for (let i = 0; i < keys.length; i++) {
+    if (keys[i].t <= localTime) left = keys[i];
+    if (keys[i].t >= localTime) { right = keys[i]; break; }
+  }
+  if (left === right || right.t <= left.t) return { ...layer, ...layerKeyframeValues(left) };
+  let progress = clamp((localTime - left.t) / (right.t - left.t), 0, 1);
+  if (left.easing === 'ease-in') progress *= progress;
+  else if (left.easing === 'ease-out') progress = 1 - (1 - progress) ** 2;
+  else if (left.easing === 'ease-in-out') progress = progress < 0.5 ? 2 * progress ** 2 : 1 - ((-2 * progress + 2) ** 2) / 2;
+  const from = layerKeyframeValues(left), to = layerKeyframeValues(right);
+  return { ...layer, ...Object.fromEntries(LAYER_KEYFRAME_FIELDS.map((key) => {
+    let delta = to[key] - from[key];
+    if (key === 'rotation') delta = ((delta + 180) % 360 + 360) % 360 - 180;
+    const value = from[key] + delta * progress;
+    return [key, key === 'rotation' ? ((value + 180) % 360 + 360) % 360 - 180 : value];
+  })) };
+}
+function upsertLayerKeyframe(layer, time = projectTime()) {
+  if (time < layer.start - 0.001 || time > layer.end + 0.001) throw new Error('Playhead-টি layer-এর সময়সীমার মধ্যে রাখুন');
+  layer.keyframes ||= [];
+  const localTime = time - layer.start;
+  const existing = layer.keyframes.find((key) => Math.abs(key.t - localTime) < 0.04);
+  if (existing) return existing;
+  const keyframe = { t: localTime, easing: layer.keyframeEasing || 'linear', ...layerKeyframeValues(layerAt(layer, time)) };
+  layer.keyframes.push(keyframe);
+  layer.keyframes.sort((a, b) => a.t - b.t);
+  return keyframe;
+}
+function setLayerProperty(layer, property, value) {
+  layer[property] = value;
+  const time = projectTime();
+  if (layer.keyframes?.length && time >= layer.start && time <= layer.end) upsertLayerKeyframe(layer, time)[property] = value;
+}
+
 /** text / emoji / badge / ছবি — প্রিভিউ ও export একই */
 function drawLayer(ctx, l, w, h) {
   const px = (Math.min(w, h) * l.size) / 100, cx = l.x * w, cy = l.y * h;
-  ctx.save(); ctx.translate(cx, cy);
+  ctx.save(); ctx.translate(cx, cy); ctx.rotate((l.rotation || 0) * Math.PI / 180);
   ctx.globalAlpha = (l.opacity ?? 100) / 100;
   let bw, bh;
   if (l.type === 'image') {
@@ -1080,7 +1309,10 @@ function drawLayer(ctx, l, w, h) {
     ctx.letterSpacing = '0px';
   }
   ctx.restore();
-  return { x: cx - bw / 2, y: cy - bh / 2, w: bw, h: bh };
+  const radians = (l.rotation || 0) * Math.PI / 180;
+  const rw = Math.abs(bw * Math.cos(radians)) + Math.abs(bh * Math.sin(radians));
+  const rh = Math.abs(bw * Math.sin(radians)) + Math.abs(bh * Math.cos(radians));
+  return { x: cx - rw / 2, y: cy - rh / 2, w: rw, h: rh };
 }
 function drawVignette(ctx, w, h) {
   const k = (P.edit.adjust.vignette || 0) / 100;
@@ -1100,6 +1332,15 @@ function transition(t) {
   if (intro === 'white' && a < 1) { color = '#fff'; alpha = 1 - a; }
   if (intro === 'zoom') zoom = 1 + 0.35 * (1 - a) ** 3;
   if (outro !== 'none' && b < 1) { color = outro === 'white' ? '#fff' : '#000'; alpha = 1 - b; }
+  const entry = clipLayout()[P.activeClipIndex], clipFx = clipTransition(entry?.clip);
+  if (entry && clipFx.intro !== 'none') {
+    const progress = clamp((t - entry.start) / (clipFx.duration * speed), 0, 1);
+    if (progress < 1) { color = clipFx.intro === 'white' ? '#fff' : '#000'; alpha = 1 - progress; }
+  }
+  if (entry && clipFx.outro !== 'none') {
+    const progress = clamp((entry.end - t) / (clipFx.duration * speed), 0, 1);
+    if (progress < 1) { color = clipFx.outro === 'white' ? '#fff' : '#000'; alpha = 1 - progress; }
+  }
   return { color, alpha, zoom };
 }
 
@@ -1115,31 +1356,76 @@ const voiceSourceEnd = (voice) => clamp(
   voice.buffer.duration,
 );
 const voiceSourceDuration = (voice) => Math.max(0, voiceSourceEnd(voice) - voiceSourceStart(voice));
+const voiceTimelineDuration = (voice) => voiceSourceDuration(voice) / P.edit.speed;
 const clampVoiceFades = (voice) => {
   const max = voiceSourceDuration(voice) / 2;
   voice.fadeIn = clamp(Number(voice.fadeIn) || 0, 0, max);
   voice.fadeOut = clamp(Number(voice.fadeOut) || 0, 0, max);
 };
 
+let voicePreviewContext = null;
+const voicePreviewGains = new WeakMap();
+function voicePreviewGain(audio) {
+  const AudioContextType = window.AudioContext || window.webkitAudioContext;
+  if (!AudioContextType) return null;
+  voicePreviewContext ||= new AudioContextType();
+  let gain = voicePreviewGains.get(audio);
+  if (!gain) {
+    const source = voicePreviewContext.createMediaElementSource(audio);
+    gain = voicePreviewContext.createGain();
+    source.connect(gain).connect(voicePreviewContext.destination);
+    voicePreviewGains.set(audio, gain);
+  }
+  return gain;
+}
+function setVoicePreviewVolume(audio, volume) {
+  const gain = voicePreviewGain(audio);
+  if (!gain) { audio.volume = clamp(volume, 0, 1); return; }
+  audio.volume = 1;
+  gain.gain.setTargetAtTime(clamp(volume, 0, 2), voicePreviewContext.currentTime, 0.015);
+}
+let originalPreviewGain = null;
+function setOriginalPreviewVolume(volume) {
+  const AudioContextType = window.AudioContext || window.webkitAudioContext;
+  if (!AudioContextType) { vid.volume = clamp(volume, 0, 1); return; }
+  voicePreviewContext ||= new AudioContextType();
+  if (!originalPreviewGain) {
+    const source = voicePreviewContext.createMediaElementSource(vid);
+    originalPreviewGain = voicePreviewContext.createGain();
+    source.connect(originalPreviewGain).connect(voicePreviewContext.destination);
+  }
+  vid.volume = 1;
+  originalPreviewGain.gain.setTargetAtTime(clamp(volume, 0, 4), voicePreviewContext.currentTime, 0.015);
+}
 let syncing = false;
 function syncAudio(t) {
   const music = $('music'), playing = !vid.paused;
+  const activeClip = P.clips?.[P.activeClipIndex];
+  setOriginalPreviewVolume(P.edit.volume * (activeClip?.muted ? 0 : clipAt(activeClip, vid.currentTime).volume));
   const out = (t - P.edit.start) / P.edit.speed;
   if (P.music && playing && music.duration) {
     const want = Math.max(0, out) % music.duration;
     if (music.paused || Math.abs(music.currentTime - want) > 0.35) { music.currentTime = want; music.play().catch(() => {}); }
-    const talking = P.music.duck && P.lines.some((l) => t >= l[0].s && t <= l[l.length - 1].e);
+    const voiceTalking = P.voices.some((voice) => !voice.muted &&
+      t >= voice.t && t < voice.t + voiceTimelineDuration(voice));
+    const talking = P.music.duck && (voiceTalking || P.lines.some((l) => t >= l[0].s && t <= l[l.length - 1].e));
     music.volume = Math.min(1, P.music.volume * (talking ? 0.3 : 1));
   } else if (!music.paused) music.pause();
   for (const voice of P.voices) {
     const start = voiceSourceStart(voice), end = voiceSourceEnd(voice);
-    const pos = start + (t - voice.t) / P.edit.speed;
+    const pos = start + (t - voice.t) * P.edit.speed;
     const on = playing && !recorder && !voice.muted && pos >= start && pos < end;
-    const fadeIn = clamp(voice.fadeIn || 0, 0, (end - start) / 2);
-    const fadeOut = clamp(voice.fadeOut || 0, 0, (end - start) / 2);
-    const inLevel = fadeIn ? clamp((pos - start) / fadeIn, 0, 1) : 1;
-    const outLevel = fadeOut ? clamp((end - pos) / fadeOut, 0, 1) : 1;
-    if (on) voice.audio.volume = clamp(voice.volume * inLevel * outLevel, 0, 1);
+    const elapsed = t - voice.t;
+    const remaining = voiceTimelineDuration(voice) - elapsed;
+    const fadeIn = clamp((voice.fadeIn || 0) / P.edit.speed, 0, voiceTimelineDuration(voice) / 2);
+    const fadeOut = clamp((voice.fadeOut || 0) / P.edit.speed, 0, voiceTimelineDuration(voice) / 2);
+    const inLevel = fadeIn ? clamp(elapsed / fadeIn, 0, 1) : 1;
+    const outLevel = fadeOut ? clamp(remaining / fadeOut, 0, 1) : 1;
+    if (voice.audio.playbackRate !== P.edit.speed) {
+      voice.audio.playbackRate = P.edit.speed;
+      voice.audio.preservesPitch = true;
+    }
+    if (on) setVoicePreviewVolume(voice.audio, voice.volume * inLevel * outLevel);
     if (on && (voice.audio.paused || Math.abs(voice.audio.currentTime - pos) > 0.35)) {
       voice.audio.currentTime = pos; voice.audio.play().catch(() => {});
     }
@@ -1178,7 +1464,10 @@ function frame() {
   const tr = transition(t);
   const groups = P.design?.mode === 'auto' ? designGroups(P.design, P.lines) : null;
   const fx = P.design ? videoFx(P.design, groups, t * 1000 + 0.5) : null, move = videoTransform(fx);
-  vid.style.transform = $('gl').style.transform = `scale(${tr.zoom}) translate(${move.tx * 100}%, ${move.ty * 100}%) rotate(${move.rot}deg) scale(${move.scale})`;
+  const clip = clipAt(P.clips?.[P.activeClipIndex], vid.currentTime);
+  vid.style.objectFit = $('gl').style.objectFit = clip.fit === 'fit' ? 'contain' : 'cover';
+  const flipX = clip.flipX ? -1 : 1, flipY = clip.flipY ? -1 : 1;
+  vid.style.transform = $('gl').style.transform = `scale(${tr.zoom}) translate(${move.tx * 100}%, ${move.ty * 100}%) rotate(${move.rot}deg) scale(${move.scale}) translate(${clip.x * 100}%, ${clip.y * 100}%) rotate(${clip.rotation}deg) scale(${clip.scale * flipX}, ${clip.scale * flipY})`;
   vid.style.filter = $('gl').style.filter = fx ? `brightness(${fx.brightness}) contrast(${fx.contrast}) saturate(${fx.saturation})` : '';
   if (needsMatte(P.design)) {
     if (matte.segmenter && vid.readyState >= 2) updateMatte(w, h, move);
@@ -1188,7 +1477,7 @@ function frame() {
   vctx.clearRect(0, 0, w, h);
   boxes = [];
   drawVignette(vctx, w, h);
-  P.layers.forEach((l, i) => { if (!l.timelineHidden && t >= l.start && t <= l.end) boxes.push({ ...drawLayer(vctx, l, w, h), target: i }); });
+  P.layers.forEach((l, i) => { if (!l.timelineHidden && t >= l.start && t <= l.end) boxes.push({ ...drawLayer(vctx, layerAt(l, t), w, h), target: i }); });
   const line = P.lines.find((l) => t >= l[0].s && t <= l[l.length - 1].e);
   if (P.design) drawDesign(vctx, P.design, P.lines, t, w, h);
   else if (line) boxes.push({ ...drawCaption(vctx, style, line, t, style.x * w, style.y * h, w, h), target: 'cap' });
@@ -1216,7 +1505,9 @@ view.onpointerdown = (down) => {
   if (hit.target === 'wm') { touches.delete(down.pointerId); return askPin(); }
   const obj = hit.target === 'cap' ? style : P.layers[hit.target];
   if (hit.target !== 'cap') P.pick = hit.target;
-  grab = { obj, target: hit.target, r, dx: obj.x - x / view.width, dy: obj.y - y / view.height, at: { x: down.clientX, y: down.clientY } };
+  const keyframe = hit.target !== 'cap' && obj.keyframes?.length ? upsertLayerKeyframe(obj) : null;
+  if (keyframe) Object.assign(obj, keyframe);
+  grab = { obj, target: hit.target, keyframe, r, dx: obj.x - x / view.width, dy: obj.y - y / view.height, at: { x: down.clientX, y: down.clientY } };
   grab.timer = setTimeout(() => {
     navigator.vibrate?.(30); vid.pause();
     openPanel(hit.target === 'cap' ? 'style' : obj.type === 'text' ? 'title' : 'sticker');
@@ -1229,12 +1520,14 @@ view.onpointermove = (m) => {
   if (touches.size >= 2) {
     const max = grab.target === 'cap' ? 16 : obj.type === 'image' ? 90 : 30;
     if (grab.dist) obj.size = clamp((grab.size * spread()) / grab.dist, 4, max);
+    if (grab.keyframe) Object.assign(grab.keyframe, layerKeyframeValues(obj));
     return;
   }
   if (grab.dist || Math.hypot(m.clientX - grab.at.x, m.clientY - grab.at.y) < 6) return; // zoom-এর পর বা সামান্য কাঁপলে সরবে না
   clearTimeout(grab.timer);
   obj.x = clamp((m.clientX - r.left) / r.width + grab.dx, 0.05, 0.95);
   obj.y = clamp((m.clientY - r.top) / r.height + grab.dy, 0.05, 0.95);
+  if (grab.keyframe) Object.assign(grab.keyframe, layerKeyframeValues(obj));
 };
 view.onpointerup = view.onpointercancel = (e) => {
   touches.delete(e.pointerId);
@@ -1290,6 +1583,16 @@ function splitAtPlayhead() {
   const layer = P.layers[P.pick];
   if (layer && time > layer.start + 0.2 && time < layer.end - 0.2) {
     const second = { ...layer, start: time };
+    if (layer.keyframes?.length) {
+      const values = layerKeyframeValues(layerAt(layer, time));
+      const localTime = time - layer.start;
+      const easing = layer.keyframes.filter((key) => key.t <= localTime).at(-1)?.easing || 'linear';
+      const boundary = { t: localTime, easing, ...values };
+      layer.keyframes = [...layer.keyframes.filter((key) => key.t < localTime), boundary];
+      second.keyframes = [{ ...boundary, t: 0 }, ...second.keyframes.filter((key) => key.t > localTime).map((key) => ({ ...key, t: key.t - localTime }))];
+      Object.assign(layer, values);
+      Object.assign(second, values);
+    }
     if (layer.clipId) {
       const entry = clipLayout().find((item) => item.clip.id === layer.clipId);
       if (entry) {
@@ -1303,8 +1606,8 @@ function splitAtPlayhead() {
     drawTimeline(); openPanel(layer.type === 'text' ? 'title' : 'sticker');
     return;
   }
-  const clip = P.clips.find((item) => item.id === P.selectedClipId)
-    || clipLayout().find((entry) => time >= entry.start && time < entry.end)?.clip;
+  const clip = clipLayout().find((entry) => time >= entry.start && time < entry.end)?.clip
+    || P.clips.find((item) => item.id === P.selectedClipId);
   if (clip && splitVideoClip(clip, time)) {
     seekProjectTime(time, false);
     return;
@@ -1336,7 +1639,7 @@ const TOOLS = {
   ai: ['AI Caption', 'ai'], text: ['লেখা', 'text'], style: ['Template', 'style'], anim: ['Animation', 'play'], font: ['Font', 'font'],
   title: ['Text', 'title'], sticker: ['Sticker', 'sticker'], music: ['Music', 'music'], voice: ['Voice', 'mic'],
   filter: ['Filter', 'filter'], adjust: ['Adjust', 'adjust'], trans: ['Transition', 'trans'],
-  json: ['JSON Design', 'text'], trim: ['Trim', 'trim'], speed: ['Speed/Sound', 'speed'], crop: ['Ratio', 'crop'],
+  json: ['JSON Design', 'text'], trim: ['Trim', 'trim'], transform: ['Clip transform', 'crop'], speed: ['Speed/Sound', 'speed'], crop: ['Ratio', 'crop'],
 };
 const dim = (textContent) => el('p', { className: 'dim', textContent });
 const ghost = (textContent, onclick) => el('button', { className: 'ghost', textContent, onclick });
@@ -1391,7 +1694,7 @@ function layerControls(types) {
   const list = P.layers.map((l, i) => [l, i]).filter(([l]) => types.includes(l.type));
   if (!list.length) return [];
   if (!types.includes(P.layers[P.pick]?.type)) P.pick = list[list.length - 1][1];
-  const l = P.layers[P.pick], name = (x) => (x.type === 'image' ? 'ছবি' : x.type === 'badge' ? BADGES[x.text][0] : (x.text || '').split('\n')[0].slice(0, 12) || '…');
+  const l = P.layers[P.pick], current = layerAt(l, projectTime()), name = (x) => (x.type === 'image' ? 'ছবি' : x.type === 'badge' ? BADGES[x.text][0] : (x.text || '').split('\n')[0].slice(0, 12) || '…');
   const moveLayer = (to) => { const from = P.pick; if (to < 0 || to >= P.layers.length || to === from) return; const [item] = P.layers.splice(from, 1); P.layers.splice(to, 0, item); P.pick = to; drawTimeline(); redo(); };
   return [
     ghost(multiSelectMode ? '✓ একাধিক নির্বাচন বন্ধ করুন' : '☐ একাধিক নির্বাচন করুন', () => { multiSelectMode = !multiSelectMode; multiSelected.clear(); redo(); }),
@@ -1423,8 +1726,23 @@ function layerControls(types) {
       slider('অক্ষরের gap', l.letterSpacing || 0, 0, 0.5, 0.02, (v) => (l.letterSpacing = v)),
       slider('লাইনের gap', l.lineGap || 1.3, 0.9, 2.5, 0.05, (v) => (l.lineGap = v)),
     ] : []),
-    slider('সাইজ', l.size, 4, l.type === 'image' ? 90 : 30, 0.5, (v) => (l.size = v)),
-    slider('স্বচ্ছতা (Opacity)', l.opacity ?? 100, 10, 100, 5, (v) => (l.opacity = v)),
+    slider('সাইজ', current.size, 4, l.type === 'image' ? 90 : 30, 0.5, (v) => setLayerProperty(l, 'size', v)),
+    slider('স্বচ্ছতা (Opacity)', current.opacity ?? 100, 0, 100, 5, (v) => setLayerProperty(l, 'opacity', v)),
+    slider('Horizontal position', current.x, 0.05, 0.95, 0.01, (v) => setLayerProperty(l, 'x', v)),
+    slider('Vertical position', current.y, 0.05, 0.95, 0.01, (v) => setLayerProperty(l, 'y', v)),
+    slider('Rotation', current.rotation || 0, -180, 180, 1, (v) => setLayerProperty(l, 'rotation', v)),
+    dim('Keyframe animation · position, size, rotation, and opacity'),
+    chips({ linear: 'Linear', 'ease-in': 'Ease in', 'ease-out': 'Ease out', 'ease-in-out': 'Ease in/out' }, l.keyframeEasing || 'linear', (v) => { l.keyframeEasing = v; }),
+    ghost('◆ Add / update keyframe at playhead', () => {
+      try { upsertLayerKeyframe(l); drawTimeline(); openPanel(panel); }
+      catch (error) { toast(error.message); }
+    }),
+    ...(l.keyframes?.length ? [
+      ...l.keyframes.map((key, index) => [key, index]).filter(([key]) => key.t >= 0 && key.t <= l.end - l.start).map(([key, index]) => el('div', { className: 'row' },
+        ghost(`◆ ${clock(l.start + key.t)} · ${key.easing || 'linear'}`, () => { seekProjectTime(l.start + key.t, false); openPanel(panel); }),
+        el('button', { className: 'mini', textContent: '×', title: 'Delete keyframe', onclick: () => { l.keyframes.splice(index, 1); drawTimeline(); openPanel(panel); } }))),
+      ghost('Clear all keyframes', () => { l.keyframes = []; drawTimeline(); openPanel(panel); }),
+    ] : []),
     slider('শুরু', l.start, 0, P.duration, 0.1, (v) => { l.start = Math.min(v, l.end - 0.2); refreshLayerOwnership(l); syncClipTimeline(); seekProjectTime(l.start + 0.01, false); drawTimeline(); }),
     slider('শেষ', l.end, 0, P.duration, 0.1, (v) => { l.end = Math.max(v, l.start + 0.2); refreshLayerOwnership(l); syncClipTimeline(); seekProjectTime(l.end - 0.01, false); drawTimeline(); }),
     dim('Layer-এর ক্রম (উপরেরটা ভিডিওতে সবার সামনে দেখাবে)'),
@@ -1541,6 +1859,7 @@ const PANELS = {
   voice: () => [
     ghost(recorder ? '■ রেকর্ড বন্ধ করুন' : '● এই জায়গা থেকে রেকর্ড করুন', () => (recorder ? stopRecording() : startRecording())),
     ghost('+ Audio track import', () => $('audioTrackInput').click()),
+    ghost('Selected video থেকে audio বের করুন', extractSelectedAudio),
     ...P.voices.map((v, i) => {
       const sourceStart = voiceSourceStart(v), sourceEnd = voiceSourceEnd(v), minLength = minimumVoiceSegment(v);
       return el('div', { className: 'audio-edit' },
@@ -1574,17 +1893,93 @@ const PANELS = {
     ghost('Reset', () => { P.edit.adjust = {}; redo(); }),
   ],
   trans: () => [
-    dim('এই project-এর একমাত্র video clip-এ transition পুরো clip-জুড়ে প্রযোজ্য।'),
+    dim('Project শুরু/শেষের transition settings'),
     dim('শুরুতে'), chips({ none: 'নেই', black: 'Fade (কালো)', white: 'Flash (সাদা)', zoom: 'Zoom in' }, P.edit.intro, (v) => { P.edit.intro = v; seekProjectTime(P.edit.start); vid.play(); }),
     dim('শেষে'), chips({ none: 'নেই', black: 'Fade (কালো)', white: 'Fade (সাদা)' }, P.edit.outro, (v) => { P.edit.outro = v; seekProjectTime(Math.max(P.edit.start, P.edit.end - 1.2)); vid.play(); }),
+    ...(selectedClip() ? (() => {
+      const clip = selectedClip(), fx = clipTransition(clip);
+      const set = (key, value) => { clip.transition = { ...clipTransition(clip), [key]: value }; };
+      return [
+        dim(`Selected clip · ${clip.name || 'Video'} · boundary fade to/from a color`),
+        dim('Clip start'), chips({ none: 'None', black: 'Fade from black', white: 'Fade from white' }, fx.intro, (v) => set('intro', v)),
+        dim('Clip end'), chips({ none: 'None', black: 'Fade to black', white: 'Fade to white' }, fx.outro, (v) => set('outro', v)),
+        slider('Boundary fade duration', fx.duration, 0.1, 2, 0.1, (duration) => set('duration', duration)),
+        ghost('Apply fades to all clips', () => {
+          const current = clipTransition(clip);
+          for (const item of P.clips) item.transition = { ...current };
+          openPanel('trans');
+        }),
+        dim('These are real per-clip fades rendered by Media3. Dissolve, slide, and other transitions are not available yet.'),
+      ];
+    })() : []),
   ],
   trim: () => [
     dim(`রাখা হবে: ${clock(P.edit.start)} – ${clock(P.edit.end)}`),
     slider('শুরু', P.edit.start, 0, P.duration, 0.1, (v) => { P.edit.start = Math.min(v, P.edit.end - 1); seekProjectTime(P.edit.start, false); drawTimeline(); }),
     slider('শেষ', P.edit.end, 0, P.duration, 0.1, (v) => { P.edit.end = Math.max(v, P.edit.start + 1); seekProjectTime(P.edit.end - 0.01, false); drawTimeline(); }),
+    ...(P.clips?.length ? (() => {
+      const clip = P.clips.find((item) => item.id === P.selectedClipId) || P.clips[P.activeClipIndex];
+      const sourceTime = clipSourceTime(clip);
+      const clipState = clipAt(clip, sourceTime);
+      return [
+        dim(`Selected clip · ${clip.name || 'Video'} · ${clock(clip.out - clip.in)}`),
+        slider('Clip volume', clipState.volume, 0, 2, 0.05, (value) => {
+          const at = clipSourceTime(clip);
+          setClipVolumeAt(clip, at, value);
+          setOriginalPreviewVolume(P.edit.volume * (clip.muted ? 0 : clipAt(clip, at).volume));
+        }),
+        el('label', { className: 'row' },
+          el('input', { type: 'checkbox', checked: !!clip.muted, onchange: (event) => {
+            clip.muted = event.target.checked;
+            setOriginalPreviewVolume(P.edit.volume * (clip.muted ? 0 : clipAt(clip, clipSourceTime(clip)).volume));
+          } }),
+          el('span', { className: 'wide', textContent: 'এই clip-এর original audio mute করুন' })),
+      ];
+    })() : []),
   ],
+  transform: () => {
+    const clip = selectedClip();
+    if (!clip) return [dim('আগে একটি video clip select করুন।')];
+    const sourceTime = clipSourceTime(clip), t = clipAt(clip, sourceTime);
+    const entry = clipLayout().find((item) => item.clip.id === clip.id);
+    return [
+      dim(`Selected clip · ${clip.name || 'Video'} · changes apply only to this clip.`),
+      chips({ fill: 'Fill / crop', fit: 'Fit / bars' }, t.fit, (fit) => updateClipTransform(clip, { fit })),
+      slider('Scale', t.scale, 0.25, 4, 0.05, (scale) => setClipTransformAt(clip, clipSourceTime(clip), { scale })),
+      slider('Horizontal position', t.x, -1, 1, 0.01, (x) => setClipTransformAt(clip, clipSourceTime(clip), { x })),
+      slider('Vertical position', t.y, -1, 1, 0.01, (y) => setClipTransformAt(clip, clipSourceTime(clip), { y })),
+      slider('Rotation', t.rotation, -180, 180, 1, (rotation) => setClipTransformAt(clip, clipSourceTime(clip), { rotation })),
+      el('div', { className: 'btnrow' },
+        ghost('Rotate -90°', () => { const rotation = clipAt(clip, clipSourceTime(clip)).rotation; setClipTransformAt(clip, clipSourceTime(clip), { rotation: ((rotation - 90 + 180) % 360 + 360) % 360 - 180 }); openPanel('transform'); }),
+        ghost('Rotate +90°', () => { const rotation = clipAt(clip, clipSourceTime(clip)).rotation; setClipTransformAt(clip, clipSourceTime(clip), { rotation: ((rotation + 90 + 180) % 360 + 360) % 360 - 180 }); openPanel('transform'); })),
+      el('div', { className: 'btnrow' },
+        ghost(t.flipX ? '✓ Flip horizontal' : 'Flip horizontal', () => { updateClipTransform(clip, { flipX: !clipTransform(clip).flipX }); openPanel('transform'); }),
+        ghost(t.flipY ? '✓ Flip vertical' : 'Flip vertical', () => { updateClipTransform(clip, { flipY: !clipTransform(clip).flipY }); openPanel('transform'); })),
+      el('div', { className: 'btnrow' },
+        ghost('Apply transform to all clips', () => {
+          for (const item of P.clips) updateClipTransform(item, t);
+          drawTimeline(); openPanel('transform');
+        }),
+        ghost('Reset clip transform', () => { clip.transform = { ...DEFAULT_CLIP_TRANSFORM }; clip.keyframes = (clip.keyframes || []).filter((key) => key.volume != null).map((key) => ({ t: key.t, easing: key.easing, volume: key.volume })); drawTimeline(); openPanel('transform'); })),
+      slider('Keyframed original volume', t.volume, 0, 2, 0.05, (volume) => setClipVolumeAt(clip, clipSourceTime(clip), volume)),
+      dim('Clip transform and original volume keyframes'),
+      chips({ linear: 'Linear', 'ease-in': 'Ease in', 'ease-out': 'Ease out', 'ease-in-out': 'Ease in/out' }, clip.keyframeEasing || 'linear', (v) => { clip.keyframeEasing = v; }),
+      ghost('◆ Add / update keyframe at playhead', () => {
+        try { upsertClipKeyframe(clip, clipSourceTime(clip)); drawTimeline(); openPanel('transform'); }
+        catch (error) { toast(error.message); }
+      }),
+      ...(clip.keyframes?.length ? [
+        ...clip.keyframes.map((key, index) => [key, index]).filter(([key]) => key.t >= clip.in && key.t <= clip.out).map(([key, index]) => el('div', { className: 'row' },
+          ghost(`◆ ${clock((entry?.start || 0) + key.t - clip.in)} · ${key.easing || 'linear'}`, () => { seekProjectTime((entry?.start || 0) + key.t - clip.in, false); openPanel('transform'); }),
+          el('button', { className: 'mini', textContent: '×', title: 'Delete keyframe', onclick: () => { clip.keyframes.splice(index, 1); drawTimeline(); openPanel('transform'); } }))),
+        ghost('Clear clip keyframes', () => { clip.keyframes = []; drawTimeline(); openPanel('transform'); }),
+      ] : []),
+      dim('Preview and Media3 export use the same per-clip transform. Fit keeps the full frame; Fill crops to the project canvas.'),
+    ];
+  },
   speed: () => [
-    chips({ 0.5: '0.5x', 0.75: '0.75x', 1: '1x', 1.25: '1.25x', 1.5: '1.5x', 2: '2x' }, P.edit.speed, (v) => (P.edit.speed = +v)),
+    chips({ 0.25: '0.25x', 0.5: '0.5x', 0.75: '0.75x', 1: '1x', 1.25: '1.25x', 1.5: '1.5x', 2: '2x', 3: '3x', 4: '4x' }, P.edit.speed, (v) => (P.edit.speed = +v)),
+    slider('Custom speed', P.edit.speed, 0.25, 4, 0.05, (v) => (P.edit.speed = v)),
     slider('আওয়াজ', P.edit.volume, 0, 2, 0.1, (v) => (P.edit.volume = v)),
   ],
   crop: () => [chips({ original: 'Original', '9:16': '9:16', '3:4': '3:4', '4:5': '4:5', '1:1': '1:1', '4:3': '4:3', '16:9': '16:9', '2.35:1': '2.35:1' }, P.edit.ratio, (v) => { P.edit.ratio = v; $('ratioLabel').textContent = v === 'original' ? 'Original' : v; fit(); })],
@@ -1916,7 +2311,7 @@ function splitAudioTrack(index) {
   if (!voice) return;
   vid.pause();
   const time = projectTime(), start = voiceSourceStart(voice), end = voiceSourceEnd(voice);
-  const sourceTime = start + (time - voice.t) / P.edit.speed;
+  const sourceTime = start + (time - voice.t) * P.edit.speed;
   if (sourceTime <= start + 0.05 || sourceTime >= end - 0.05) return toast('Audio clip-এর ভেতরে playhead রেখে split করুন');
   const rightFadeOut = voice.fadeOut || 0;
   voice.trimEnd = sourceTime;
@@ -1933,7 +2328,7 @@ function splitAudioTrack(index) {
 function duplicateAudioTrack(index) {
   const voice = P.voices[index];
   if (!voice) return;
-  const length = voiceSourceDuration(voice) * P.edit.speed, at = voice.t + length;
+  const length = voiceTimelineDuration(voice), at = voice.t + length;
   if (at + length > P.duration + 0.001) return toast('Duplicate করার মতো ফাঁকা timeline নেই');
   P.voices.splice(index + 1, 0, {
     ...voice, t: at, name: voice.name ? `${voice.name} copy`.slice(0, 48) : '',
@@ -2013,6 +2408,35 @@ async function startRecording() {
     vid.muted = true; recorder.start(); vid.play(); openPanel('voice');
   } catch { recording = false; toast('মাইকের অনুমতি দিন'); }
 }
+function extractSelectedAudio() {
+  const clip = P.clips?.find((item) => item.id === P.selectedClipId) || P.clips?.[P.activeClipIndex];
+  const entry = clipLayout().find((item) => item.clip.id === clip?.id);
+  if (!clip || !entry) return toast('Audio বের করার জন্য video clip select করুন');
+  if (clip.hasAudio === false) return toast('এই video clip-এ audio track নেই');
+  const projectJob = P.job;
+  job(async (me, check) => {
+    progress('Video থেকে audio বের হচ্ছে', null);
+    const dir = check(await Media.ensureDir({ name: `extract-${projectJob}` }));
+    me.nativeId = newId();
+    const result = check(await Media.extractAudio({
+      id: me.nativeId, src: clip.path, dir: dir.path, name: `clip-${clip.id}.m4a`, hq: true,
+      startMs: Math.round(clip.in * 1000), endMs: Math.round(clip.out * 1000),
+    }));
+    me.nativeId = null;
+    const blob = check(await (await fetch(Cap.convertFileSrc(result.path))).blob());
+    const buffer = check(await decodeAudio(await blob.arrayBuffer()));
+    if (P.job !== projectJob) throw new Error('Project বদলে যাওয়ায় audio extraction বাতিল হয়েছে');
+    P.voices.push({
+      blob, buffer, t: entry.start, volume: 1, muted: false, trimStart: 0,
+      trimEnd: buffer.duration, fadeIn: 0, fadeOut: 0,
+      name: `${clip.name || 'Video'} audio`.slice(0, 48),
+      audio: new Audio(URL.createObjectURL(blob)),
+    });
+    drawTimeline();
+    openPanel('voice');
+    toast('Video audio নতুন track-এ যোগ হয়েছে');
+  });
+}
 function stopRecording() { if (recorder?.state === 'recording') recorder.stop(); }
 
 /* ---------- export: canvas-এ আঁকা overlay + Media3 ---------- */
@@ -2037,14 +2461,21 @@ async function savePng(canvas, dir, name) {
 /** text/sticker/vignette-এর পুরো-frame ছবি: যেখানে কিছু বদলায় শুধু সেখানেই নতুন */
 async function layerCues(dir, width, height, start, end, check) {
   const canvas = el('canvas', { width, height }), ctx = canvas.getContext('2d');
-  const points = [...new Set([start, end, ...P.layers.flatMap((l) => [l.start, l.end]).filter((t) => t > start && t < end)])].sort((a, b) => a - b);
+  const points = [start, end, ...P.layers.flatMap((layer) => [
+    layer.start, layer.end, ...(layer.keyframes || []).map((key) => layer.start + key.t),
+  ]).filter((time) => time > start && time < end)];
+  if (P.layers.some((layer) => layer.keyframes?.length > 1)) {
+    const fps = Math.min(12, 6000 / Math.max(0.1, end - start));
+    for (let time = start + 1 / fps; time < end; time += 1 / fps) points.push(time);
+  }
+  points.splice(0, points.length, ...[...new Set(points)].sort((a, b) => a - b));
   const cues = [];
   for (let i = 0; i + 1 < points.length; i++) {
     const mid = (points[i] + points[i + 1]) / 2;
     ctx.clearRect(0, 0, width, height);
     drawVignette(ctx, width, height);
     const on = P.layers.filter((l) => !l.timelineHidden && mid >= l.start && mid <= l.end);
-    for (const l of on) drawLayer(ctx, l, width, height);
+    for (const l of on) drawLayer(ctx, layerAt(l, mid), width, height);
     if (!on.length && !(P.edit.adjust.vignette > 0)) continue;
     cues.push({ s: Math.round((points[i] - start) * 1000), e: Math.round((points[i + 1] - start) * 1000), path: check(await savePng(canvas, dir, `l${i}.png`)) });
   }
@@ -2115,23 +2546,46 @@ function trackForClip(track, clipStart, clipEnd, editStart) {
   };
 }
 
+function clipMotionSamples(clip, sourceStart, sourceEnd, speed, fps) {
+  const durationMs = (sourceEnd - sourceStart) * 1000;
+  const stepMs = Math.max(1000 / Math.min(fps, 60) * speed, durationMs / 6000);
+  const points = [0, durationMs, ...(clip.keyframes || [])
+    .map((key) => (key.t - sourceStart) * 1000)
+    .filter((time) => time > 0 && time < durationMs)];
+  for (let time = stepMs; time < durationMs; time += stepMs) points.push(time);
+  return [...new Set(points)].sort((a, b) => a - b).map((time) => {
+    const transform = clipAt(clip, sourceStart + time / 1000);
+    return [
+      Math.round(time),
+      transform.scale * (transform.flipX ? -1 : 1),
+      transform.scale * (transform.flipY ? -1 : 1),
+      transform.x,
+      transform.y,
+      transform.rotation,
+    ];
+  });
+}
+
 /** music/voiceover থাকলে পুরো audio এখানেই মিশিয়ে WAV বানায় */
 async function buildAudio(me, dir, start, end, check) {
   const { speed, volume } = P.edit;
   const length = (end - start) / speed;
+  const customClipAudio = P.clips.some((clip) => clip.muted || (clip.volume ?? 1) !== 1 ||
+    clip.keyframes?.some((key) => Number.isFinite(key.volume) && Math.abs(key.volume - (clip.volume ?? 1)) > 0.001));
   const voices = P.voices.map((v) => ({
     buffer: v.buffer, at: (v.t - start) / speed, volume: v.muted ? 0 : v.volume,
     muted: !!v.muted,
     offset: voiceSourceStart(v), duration: voiceSourceDuration(v),
     fadeIn: clamp(v.fadeIn || 0, 0, voiceSourceDuration(v) / 2),
     fadeOut: clamp(v.fadeOut || 0, 0, voiceSourceDuration(v) / 2),
-  })).filter((v) => v.at + v.duration > 0 && v.at < length);
-  if (!P.music && !voices.length) return '';
+    playbackRate: speed,
+  })).filter((v) => v.at + v.duration / v.playbackRate > 0 && v.at < length);
+  if (!P.music && !voices.length && !customClipAudio) return '';
   progress('Audio মেশানো হচ্ছে', null);
   const original = { segments: [] };
   if (volume > 0) {
     for (const entry of clipLayout()) {
-      if (entry.clip.hasAudio === false) continue;
+      if (entry.clip.hasAudio === false || entry.clip.muted || volume <= 0) continue;
       const from = Math.max(start, entry.start), to = Math.min(end, entry.end);
       if (to <= from) continue;
       me.nativeId = newId();
@@ -2141,16 +2595,22 @@ async function buildAudio(me, dir, start, end, check) {
         startMs: Math.round(sourceStart * 1000), endMs: Math.round(sourceEnd * 1000),
       }));
       me.nativeId = null;
+      const automation = entry.clip.keyframes?.some((key) => Number.isFinite(key.volume))
+        ? [...new Set([sourceStart, sourceEnd, ...entry.clip.keyframes.map((key) => key.t)
+          .filter((time) => time > sourceStart && time < sourceEnd)])]
+          .sort((a, b) => a - b)
+          .map((time) => ({ t: (time - sourceStart) / speed, value: volume * clipAt(entry.clip, time).volume }))
+        : null;
       original.segments.push({
         buffer: check(await decodeAudio(await (await fetch(Cap.convertFileSrc(path))).arrayBuffer())),
-        at: (from - start) / speed, volume,
+        at: (from - start) / speed, volume: automation?.[0]?.value ?? volume * (entry.clip.volume ?? 1), automation,
       });
     }
   }
   if (!original.segments.length) original.segments = null;
   const talk = [
     ...P.lines.map((l) => [(l[0].s - start) / speed, (l[l.length - 1].e - start) / speed]),
-    ...voices.filter((v) => !v.muted).map((v) => [v.at, v.at + v.duration]),
+    ...voices.filter((v) => !v.muted).map((v) => [v.at, v.at + v.duration / v.playbackRate]),
   ];
   const mixed = check(await mixAudio({ length, original: original.segments ? original : null, voices, music: P.music && { ...P.music, talk } }));
   let out = '', append = false;
@@ -2195,6 +2655,9 @@ $('exportStart').onclick = () => {
   const renderClips = clipLayout().flatMap((entry, index, entries) => {
     const from = Math.max(start, entry.start), to = Math.min(end, entry.end);
     if (to <= from) return [];
+    const clipFx = clipTransition(entry.clip);
+    const clipIntro = from <= entry.start + 0.001 && clipFx.intro !== 'none';
+    const clipOutro = to >= entry.end - 0.001 && clipFx.outro !== 'none';
     return [{
       src: entry.clip.path,
       startMs: Math.round((entry.clip.in + from - entry.start) * 1000),
@@ -2206,8 +2669,20 @@ $('exportStart').onclick = () => {
         motion: sliceSamples(effects.motion, Math.round((from - start) * 1000), Math.round((to - start) * 1000)),
         colors: sliceSamples(effects.colors, Math.round((from - start) * 1000), Math.round((to - start) * 1000)),
       }),
-      intro: from <= start + 0.001 ? P.edit.intro : 'none',
-      outro: to >= end - 0.001 ? P.edit.outro : 'none',
+      intro: clipIntro ? clipFx.intro : from <= start + 0.001 ? P.edit.intro : 'none',
+      outro: clipOutro ? clipFx.outro : to >= end - 0.001 ? P.edit.outro : 'none',
+      introMs: Math.round((clipIntro ? clipFx.duration : INTRO_SEC) * 1000),
+      outroMs: Math.round((clipOutro ? clipFx.duration : OUTRO_SEC) * 1000),
+      fit: clipTransform(entry.clip).fit,
+      ...(entry.clip.keyframes?.length
+        ? { transformMotion: clipMotionSamples(
+          entry.clip,
+          entry.clip.in + from - entry.start,
+          entry.clip.in + to - entry.start,
+          P.edit.speed,
+          +$('fps').value,
+        ) }
+        : { transform: clipTransform(entry.clip) }),
     }];
   });
   if (!renderClips.length) throw new Error('Export করার মতো video clip নেই');

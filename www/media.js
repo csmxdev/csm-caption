@@ -102,36 +102,42 @@ const decodeAudio = (buf) => new OfflineAudioContext(2, 1, AUDIO_RATE).decodeAud
 /** original (speed আগেই বসানো), music আর voiceover মিশিয়ে output সময়ের একটা AudioBuffer */
 async function mixAudio({ length, original, music, voices }) {
   const ctx = new OfflineAudioContext(2, Math.max(1, Math.round(length * AUDIO_RATE)), AUDIO_RATE);
-  const play = (buffer, at, volume, loop, offset = 0, duration = null, fadeIn = 0, fadeOut = 0) => {
+  const play = (buffer, at, volume, loop, offset = 0, duration = null, fadeIn = 0, fadeOut = 0, automation = null, playbackRate = 1) => {
     const src = ctx.createBufferSource(), g = ctx.createGain();
     src.buffer = buffer; src.loop = !!loop;
+    src.playbackRate.value = playbackRate;
     src.connect(g).connect(ctx.destination);
-    const when = Math.max(0, at), skip = Math.max(0, -at), sourceAt = offset + skip;
+    const when = Math.max(0, at), skip = Math.max(0, -at), sourceAt = offset + skip * playbackRate;
     let outputDuration;
     if (duration == null) {
-      outputDuration = buffer.duration - sourceAt;
+      outputDuration = (buffer.duration - sourceAt) / playbackRate;
       src.start(when, sourceAt);
     }
     else {
-      const available = Math.min(duration - skip, buffer.duration - sourceAt);
+      const available = Math.min(duration - skip * playbackRate, buffer.duration - sourceAt);
       if (available <= 0) return g.gain;
-      outputDuration = available;
+      outputDuration = available / playbackRate;
       src.start(when, sourceAt, available);
     }
-    const fadeInLeft = Math.max(0, fadeIn - skip), fadeOutLength = Math.min(fadeOut, outputDuration);
-    const startingGain = fadeIn > skip ? volume * skip / fadeIn : volume;
+    const fadeInDuration = fadeIn / playbackRate, fadeOutDuration = fadeOut / playbackRate;
+    const fadeInLeft = Math.max(0, fadeInDuration - skip), fadeOutLength = Math.min(fadeOutDuration, outputDuration);
+    const startingGain = fadeInDuration > skip ? volume * skip / fadeInDuration : volume;
     g.gain.setValueAtTime(fadeInLeft ? startingGain : volume, when);
     if (fadeInLeft) g.gain.linearRampToValueAtTime(volume, when + Math.min(fadeInLeft, outputDuration));
     if (fadeOutLength) {
       g.gain.setValueAtTime(volume, when + outputDuration - fadeOutLength);
       g.gain.linearRampToValueAtTime(0, when + outputDuration);
     }
+    for (const point of automation || []) {
+      const time = clamp(point.t, 0, outputDuration);
+      g.gain.linearRampToValueAtTime(clamp(point.value, 0, 2), when + time);
+    }
     return g.gain;
   };
   if (original?.buffer) play(original.buffer, 0, original.volume);
-  for (const segment of original?.segments || []) play(segment.buffer, segment.at, segment.volume);
+  for (const segment of original?.segments || []) play(segment.buffer, segment.at, segment.volume, false, 0, null, 0, 0, segment.automation);
   for (const v of voices) if (v.at < length) {
-    play(v.buffer, v.at, v.volume, false, v.offset || 0, v.duration, v.fadeIn || 0, v.fadeOut || 0);
+    play(v.buffer, v.at, v.volume, false, v.offset || 0, v.duration, v.fadeIn || 0, v.fadeOut || 0, null, v.playbackRate || 1);
   }
   if (music) {
     const g = play(music.buffer, 0, music.volume, true);

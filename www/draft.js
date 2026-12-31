@@ -172,29 +172,48 @@ let busy = false;
 async function upload(d) {
   if (busy) return; busy = true;
   try {
-    if (d.clips?.length > 1) throw new Error('Cloud backup এখন single-video draft-এর জন্য। Multi-clip project ফোনে auto-save হচ্ছে।');
     setTransfer(`Preparing ${d.name || 'project'} upload`, 0);
-    const path = d.local || (await Media.open({ uri: d.uri, slot: 'video' })).path;
-    const video = await blobOf(Cap.convertFileSrc(path));
+    const clips = d.clips?.length ? d.clips : [{
+      id: d.job, uri: d.uri, local: d.local, path: d.local, name: d.name,
+    }];
+    if (clips.length > 32 || clips.some((clip) => !/^[a-f0-9]{32}$/.test(clip.id || ''))) {
+      throw new Error('Cloud backup-এ সর্বোচ্চ ৩২টি valid video clip রাখা যাবে; local draft অক্ষত আছে।');
+    }
+    const clipIds = clips.map((clip) => clip.id);
+    const videos = await Promise.all(clips.map(async (clip, index) => {
+      let path = clip.local || clip.path || (index === 0 ? d.local : '');
+      if (!path) path = (await Media.open({ uri: clip.uri || d.uri, slot: 'video' })).path;
+      const size = Number(clip.size) || (await Media.stat({ path })).size;
+      if (!Number.isSafeInteger(size) || size < 1) throw new Error(`${clip.name || `clip ${index + 1}`}: video file size পড়া যায়নি`);
+      return { clipId: clip.id, path, size };
+    }));
     const portable = {
       ...d, local: '',
-      clips: d.clips?.map(({ path: _path, local: _local, src: _src, ...clip }) => clip),
+      clips: clips.map(({ path: _path, local: _local, src: _src, ...clip }) => clip),
     };
     const data = new Blob([JSON.stringify(await pack(portable, dataUrl))]);
-    if (data.size > 10e6) throw new Error('গান/voice মিলে ১০MB-এর বেশি, backup হবে না');
-    const sign = await cloud({ op: 'sign', job: d.job, bytes: video.size + data.size });
-    const uploads = [['video', video], ['raw', data]];
+    if (data.size > 10e6) throw new Error('Project data ১০MB-এর বেশি, backup হবে না');
+    const totalBytes = videos.reduce((sum, video) => sum + video.size, data.size);
+    const sign = await cloud({ op: 'sign', job: d.job, bytes: totalBytes, clipIds });
+    if (!sign.raw || videos.some((video) => !sign.videos?.[video.clipId])) throw new Error('Cloud upload signature পাওয়া যায়নি');
+    const uploads = [
+      ...videos.map((video) => ({ type: 'video', clipId: video.clipId, path: video.path, size: video.size, signature: sign.videos[video.clipId] })),
+      { type: 'raw', blob: data, size: data.size, signature: sign.raw },
+    ];
+    let completedBytes = 0;
     for (let index = 0; index < uploads.length; index++) {
-      const [type, file] = uploads[index];
-      const f = new FormData(); Object.entries(sign[type]).forEach(([k, v]) => f.append(k, v)); f.append('file', file);
-      setTransfer(`Uploading ${type === 'video' ? 'video' : 'project data'} · ${index + 1}/${uploads.length}`, 0);
+      const { type, path, size, signature } = uploads[index];
+      const blob = type === 'video' ? await blobOf(Cap.convertFileSrc(path)) : uploads[index].blob;
+      if (blob.size !== size) throw new Error(`Upload-এর আগে ${type === 'video' ? 'video' : 'project data'} size বদলে গেছে`);
+      const f = new FormData(); Object.entries(signature).forEach(([k, v]) => f.append(k, v)); f.append('file', blob);
+      const label = type === 'video' ? `video clip ${index + 1}/${videos.length}` : 'project data';
+      setTransfer(`Uploading ${label}`, completedBytes / totalBytes * 100);
       await new Promise((resolve, reject) => {
         const request = new XMLHttpRequest();
         request.open('POST', `https://api.cloudinary.com/v1_1/${sign.cloud}/${type}/upload`);
         request.upload.onprogress = (event) => {
           if (!event.lengthComputable) return;
-          const progress = ((index + event.loaded / event.total) / uploads.length) * 100;
-          setTransfer(`Uploading ${type === 'video' ? 'video' : 'project data'} · ${index + 1}/${uploads.length}`, progress);
+          setTransfer(`Uploading ${label}`, Math.min(100, (completedBytes + Math.min(event.loaded, blob.size)) / totalBytes * 100));
         };
         request.onerror = () => reject(new Error('Cloudinary-তে পৌঁছানো যায়নি'));
         request.onload = () => {
@@ -204,8 +223,9 @@ async function upload(d) {
         };
         request.send(f);
       });
+      completedBytes += size;
     }
-    await cloud({ op: 'commit', job: d.job, name: d.name, thumb: d.thumb, duration: d.duration });
+    await cloud({ op: 'commit', job: d.job, name: d.name, thumb: d.thumb, duration: d.duration, clipIds });
     setTransfer('Cloud backup complete', 100); toast('Backup হয়েছে ✅'); listDrafts();
   } catch (e) { setTransfer(`Upload failed · ${e.message}`); toast('❌ ' + e.message); }
   finally { busy = false; setTimeout(() => (transferStatus.hidden = true), 3500); }
@@ -231,32 +251,79 @@ async function download(job, item) {
     setTransfer('Downloading project settings', 0);
     const raw = await downloadWithProgress(item.data, 'Downloading project settings');
     const d = await pack(JSON.parse(await raw.text()), blobOf);
-    const video = await downloadWithProgress(item.video, 'Downloading video'), dir = `restore-${job}`;
-    await Media.ensureDir({ name: dir, persistent: true });
-    let out;
-    for (let i = 0; i < video.size; i += 1 << 19) out = await Media.writeBytes({ dir, name: 'video.mp4', persistent: true, base64: await base64Of(video.slice(i, i + (1 << 19))), append: i > 0 });
-    const restoredClips = d.clips?.map((clip, index) => ({
-      ...clip, local: index === 0 ? out.path : clip.local, path: index === 0 ? out.path : clip.path,
+    const clips = d.clips?.length ? d.clips : [{ id: job, name: d.name, uri: d.uri }];
+    const sources = clips.map((clip, index) => ({
+      clip,
+      url: item.videos?.[clip.id] || (clips.length === 1 ? item.video : null),
+      index,
     }));
-    await tx('readwrite', (s) => s.put({ ...d, clips: restoredClips, local: out.path, at: Date.now() }));
+    if (sources.some((source) => !source.url)) throw new Error('Backup-এ একটি বা একাধিক video clip নেই');
+    const dir = `restore-${job}`;
+    await Media.ensureDir({ name: dir, persistent: true });
+    const restored = [];
+    for (const { clip, url, index } of sources) {
+      const video = await downloadWithProgress(url, `Downloading video clip ${index + 1}/${sources.length}`);
+      let out;
+      for (let i = 0; i < video.size; i += 1 << 19) {
+        out = await Media.writeBytes({
+          dir, name: `video-${index + 1}.mp4`, persistent: true,
+          base64: await base64Of(video.slice(i, i + (1 << 19))), append: i > 0,
+        });
+      }
+      restored.push({ ...clip, local: out.path, path: out.path });
+    }
+    const restoredClips = d.clips?.length ? restored : undefined;
+    await tx('readwrite', (s) => s.put({
+      ...d, ...(restoredClips && { clips: restoredClips }),
+      local: restored[0].path, at: Date.now(),
+    }));
     setTransfer('Download complete', 100); toast('নামানো হয়েছে ✅'); listDrafts();
   } catch (e) { setTransfer(`Download failed · ${e.message}`); toast('❌ ' + e.message); }
   finally { busy = false; setTimeout(() => (transferStatus.hidden = true), 3500); }
 }
 
+async function restoreDraftClip(clip, draft, index) {
+  const restore = async (item) => {
+    const { path } = await Media.open({ uri: item.uri, slot: 'video' });
+    return {
+      ...clip, uri: item.uri, path, src: Cap.convertFileSrc(path),
+      name: item.name || clip.name, thumb: item.thumb || clip.thumb, size: item.size || clip.size || 0,
+      sourceDuration: item.duration || clip.sourceDuration || clip.out,
+    };
+  };
+  try {
+    const { path } = await Media.open({
+      uri: clip.uri || draft.uri, path: clip.local || clip.path || (index === 0 && draft.local) || '', slot: 'video',
+    });
+    return { ...clip, path, src: Cap.convertFileSrc(path), sourceDuration: clip.sourceDuration || clip.out };
+  } catch (error) {
+    toast(`Clip ${index + 1} খোলা যায়নি (${error.message})—gallery থেকে replacement video বাছুন।`);
+  }
+  while (true) {
+    const item = await new Promise((resolve, reject) => {
+      openPicker('video', (selected) => { pickerCancel = null; resolve(selected); });
+      pickerCancel = () => reject(new Error('Media replacement cancelled'));
+      $('pickMsg').textContent = `Clip ${index + 1} replace করুন · ${clip.name || 'Video'}`;
+    });
+    const requiredDuration = Number(clip.out) || Number(clip.sourceDuration) || Number(draft.duration) || 0;
+    if (item.duration + 0.05 < requiredDuration) {
+      toast(`এই video যথেষ্ট দীর্ঘ নয় · অন্তত ${clock(requiredDuration)} দরকার`);
+      continue;
+    }
+    try { return await restore(item); }
+    catch (error) { toast(`❌ Replacement খোলা যায়নি: ${error.message}`); }
+  }
+}
+
 async function openDraft(d) {
   try {
-    const clips = d.clips?.length ? await Promise.all(d.clips.map(async (clip, index) => {
-      const path = (await Media.open({
-        uri: clip.uri || d.uri, path: clip.local || clip.path || (index === 0 && d.local) || '', slot: 'video',
-      })).path;
-      return { ...clip, path, src: Cap.convertFileSrc(path), sourceDuration: clip.sourceDuration || clip.out };
-    })) : (() => null)();
-    const legacyPath = clips ? null : (await Media.open({ uri: d.uri, path: d.local || '', slot: 'video' })).path;
-    const restoredClips = clips || [{
-      id: newId(), uri: d.uri, path: legacyPath, src: Cap.convertFileSrc(legacyPath), name: d.name,
-      sourceDuration: d.duration, in: 0, out: d.duration,
+    const hasClipList = !!d.clips?.length;
+    const clipDrafts = hasClipList ? d.clips : [{
+      id: newId(), uri: d.uri, local: d.local, path: d.local, name: d.name,
+      sourceDuration: d.duration, in: 0, out: d.duration, volume: 1, muted: false,
     }];
+    const restoredClips = [];
+    for (const [index, clip] of clipDrafts.entries()) restoredClips.push(await restoreDraftClip(clip, d, index));
     const activeClipIndex = Math.max(0, Math.min(d.activeClipIndex || 0, restoredClips.length - 1));
     const activeClip = restoredClips[activeClipIndex];
     const layers = await layersFrom(d.layers || []);
