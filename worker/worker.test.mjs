@@ -20,10 +20,18 @@ function token(email = 'user@example.com', sub = 'user-1') {
 
 function makeEnv(onGemini, onAi = async () => ({ segments: [] })) {
   const users = {};
-  const calls = { gemini: [], ai: [] };
+  const calls = { gemini: [], ai: [], cloudinary: [] };
   globalThis.fetch = async (input, init = {}) => {
     const url = String(input);
     if (url.includes('/service_accounts/v1/jwk/')) return Response.json({ keys: [jwk] });
+    if (url.includes('api.cloudinary.com')) {
+      calls.cloudinary.push({ url, method: init.method || 'GET', body: init.body });
+      if (url.includes('/resources/')) {
+        const publicId = new URL(url).pathname.split('/resources/')[1].split('/').slice(3).join('/');
+        return Response.json({ bytes: 100, secure_url: `https://media.example/${publicId}` });
+      }
+      return Response.json({ result: 'ok' });
+    }
     if (url.startsWith('https://db.example/')) {
       const path = new URL(url).pathname.replace(/^\/|\.json$/g, '');
       const method = init.method || 'GET';
@@ -158,6 +166,85 @@ test('font upload signatures are scoped to private user storage unless admin sha
   assert.equal(adminResponse.status, 200);
   assert.equal(adminData.shared, true);
   assert.equal(adminData.owner, 'public');
+});
+
+test('cloud backup signs separate video assets for every clip', async () => {
+  const { env } = makeEnv(() => ({ steps: [] }));
+  Object.assign(env, { CL_CLOUD: 'test-cloud', CL_KEY: 'test-key', CL_SECRET: 'test-secret' });
+  const clips = ['a'.repeat(32), 'b'.repeat(32)];
+  const response = await request(env, '/api/backup', {
+    body: JSON.stringify({ op: 'sign', job: 'c'.repeat(32), bytes: 4096, clipIds: clips }),
+  });
+  const data = await response.json();
+
+  assert.equal(response.status, 200);
+  assert.equal(data.cloud, 'test-cloud');
+  assert.deepEqual(Object.keys(data.videos), clips);
+  assert.deepEqual(clips.map((id) => data.videos[id].public_id), clips.map((id) => `csm/user-1/${'c'.repeat(32)}/${id}`));
+  assert.ok(data.videos[clips[0]].signature);
+  assert.ok(data.raw.signature);
+});
+
+test('legacy single-video cloud backups keep their existing asset paths', async () => {
+  const { env } = makeEnv(() => ({ steps: [] }));
+  Object.assign(env, { CL_CLOUD: 'test-cloud', CL_KEY: 'test-key', CL_SECRET: 'test-secret' });
+  const response = await request(env, '/api/backup', {
+    body: JSON.stringify({ op: 'sign', job: 'c'.repeat(32), bytes: 1024 }),
+  });
+  const data = await response.json();
+
+  assert.equal(response.status, 200);
+  assert.equal(data.video.public_id, `csm/user-1/${'c'.repeat(32)}`);
+  assert.equal(data.videos, undefined);
+  assert.ok(data.raw.signature);
+});
+
+test('cloud backup rejects invalid or duplicate clip identifiers', async () => {
+  const { env } = makeEnv(() => ({ steps: [] }));
+  Object.assign(env, { CL_CLOUD: 'test-cloud', CL_KEY: 'test-key', CL_SECRET: 'test-secret' });
+  const response = await request(env, '/api/backup', {
+    body: JSON.stringify({ op: 'sign', job: 'c'.repeat(32), bytes: 4096, clipIds: ['a'.repeat(32), 'a'.repeat(32)] }),
+  });
+
+  assert.equal(response.status, 400);
+  assert.match((await response.json()).error, /clip list/);
+});
+
+test('cloud backup commits and deletes every uploaded video clip', async () => {
+  const { env, users, calls } = makeEnv(() => ({ steps: [] }));
+  Object.assign(env, { CL_CLOUD: 'test-cloud', CL_KEY: 'test-key', CL_SECRET: 'test-secret' });
+  const job = 'c'.repeat(32), clips = ['a'.repeat(32), 'b'.repeat(32)];
+  const response = await request(env, '/api/backup', {
+    body: JSON.stringify({ op: 'commit', job, name: 'multi clip', duration: 4, clipIds: clips }),
+  });
+
+  assert.equal(response.status, 200);
+  const saved = users[`backups/user-1/${job}`];
+  assert.deepEqual(saved.clipIds, clips);
+  assert.deepEqual(Object.keys(saved.videos), clips);
+  assert.equal(saved.bytes, 300);
+
+  const deleted = await request(env, '/api/backup', { body: JSON.stringify({ op: 'delete', job }) });
+  assert.equal(deleted.status, 200);
+  assert.equal(users[`backups/user-1/${job}`], undefined);
+  assert.equal(calls.cloudinary.filter(({ method }) => method === 'POST').length, clips.length + 1);
+});
+
+test('cloud backup removes clip assets that are no longer in the saved project', async () => {
+  const { env, users, calls } = makeEnv(() => ({ steps: [] }));
+  Object.assign(env, { CL_CLOUD: 'test-cloud', CL_KEY: 'test-key', CL_SECRET: 'test-secret' });
+  const job = 'c'.repeat(32), retained = 'a'.repeat(32), removed = 'b'.repeat(32);
+  users[`backups/user-1/${job}`] = {
+    bytes: 300, clipIds: [retained, removed], videos: { [retained]: 'old-a', [removed]: 'old-b' },
+  };
+  const response = await request(env, '/api/backup', {
+    body: JSON.stringify({ op: 'commit', job, name: 'edited project', clipIds: [retained] }),
+  });
+
+  assert.equal(response.status, 200);
+  const destroys = calls.cloudinary.filter(({ method, url }) => method === 'POST' && url.endsWith('/video/destroy'));
+  assert.equal(destroys.length, 1);
+  assert.equal(new URLSearchParams(destroys[0].body).get('public_id'), `csm/user-1/${job}/${removed}`);
 });
 
 test('Worker caption polish fixes punctuation without changing word timing', async () => {

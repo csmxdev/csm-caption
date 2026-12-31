@@ -95,10 +95,32 @@ async function signed(env, public_id) {
   const timestamp = Math.floor(Date.now() / 1000);
   return { public_id, timestamp, api_key: env.CL_KEY, signature: await sha1(`public_id=${public_id}&timestamp=${timestamp}${env.CL_SECRET}`) };
 }
-const ids = (uid, job) => ({ video: `csm/${uid}/${job}`, raw: `csm/${uid}/${job}.json` });
-async function destroy(env, uid, job) {
-  for (const [type, id] of Object.entries(ids(uid, job)))
-    await fetch(`https://api.cloudinary.com/v1_1/${env.CL_CLOUD}/${type}/destroy`, { method: 'POST', body: new URLSearchParams(await signed(env, id)) });
+const clipIds = (value) => {
+  if (value === undefined) return null;
+  if (!Array.isArray(value) || value.length < 1 || value.length > 32 ||
+      value.some((id) => !/^[a-f0-9]{32}$/.test(id)) || new Set(value).size !== value.length)
+    return false;
+  return value;
+};
+const backupIds = (uid, job, clips) => ({
+  videos: clips ? Object.fromEntries(clips.map((id) => [id, `csm/${uid}/${job}/${id}`])) : null,
+  video: `csm/${uid}/${job}`,
+  raw: `csm/${uid}/${job}.json`,
+});
+async function destroyVideos(env, uid, job, clips = null) {
+  const ids = backupIds(uid, job, clips);
+  const assets = clips ? Object.values(ids.videos) : [ids.video];
+  await Promise.all(assets.map(async (id) =>
+    fetch(`https://api.cloudinary.com/v1_1/${env.CL_CLOUD}/video/destroy`, {
+      method: 'POST', body: new URLSearchParams(await signed(env, id)),
+    })));
+}
+async function destroy(env, uid, job, clips = null) {
+  const ids = backupIds(uid, job, clips);
+  await destroyVideos(env, uid, job, clips);
+  await fetch(`https://api.cloudinary.com/v1_1/${env.CL_CLOUD}/raw/destroy`, {
+    method: 'POST', body: new URLSearchParams(await signed(env, ids.raw)),
+  });
 }
 async function backup(env, uid, b) {
   const items = (await (await db(env, `backups/${uid}`)).json()) || {};
@@ -106,19 +128,57 @@ async function backup(env, uid, b) {
   if (b.op === 'list') return json({ items, used: Object.values(items).reduce((n, v) => n + v.bytes, 0) });
   if (!/^[a-f0-9]{32}$/.test(b.job || '')) return json({ error: 'ভুল project' }, 400);
   const full = () => json({ error: '১GB জায়গা শেষ, পুরনো backup মুছুন' }, 400);
+  const clips = clipIds(b.clipIds);
+  if (clips === false) return json({ error: 'ভুল video clip list' }, 400);
   if (b.op === 'sign') {
+    if (!Number.isSafeInteger(b.bytes) || b.bytes < 1) return json({ error: 'Backup size ভুল' }, 400);
     if (used + b.bytes > GB) return full();
-    const id = ids(uid, b.job);
-    return json({ cloud: env.CL_CLOUD, video: await signed(env, id.video), raw: await signed(env, id.raw) });
+    const ids = backupIds(uid, b.job, clips);
+    const response = { cloud: env.CL_CLOUD, raw: await signed(env, ids.raw) };
+    if (clips) {
+      response.videos = Object.fromEntries(await Promise.all(clips.map(async (clipId) =>
+        [clipId, await signed(env, ids.videos[clipId])])));
+    } else response.video = await signed(env, ids.video);
+    return json(response);
   }
-  if (b.op === 'delete') { await destroy(env, uid, b.job); await db(env, `backups/${uid}/${b.job}`, { method: 'DELETE' }); return json({ ok: true }); }
+  if (b.op === 'delete') {
+    const storedIds = items[b.job]?.clipIds;
+    await destroy(env, uid, b.job, Array.isArray(storedIds) ? storedIds : null);
+    await db(env, `backups/${uid}/${b.job}`, { method: 'DELETE' });
+    return json({ ok: true });
+  }
   if (b.op !== 'commit') return json({ error: 'not found' }, 404);
-  // আসল সাইজ Cloudinary থেকেই নেওয়া, app-এর কথায় ভরসা নয়
-  const [v, r] = await Promise.all(Object.entries(ids(uid, b.job)).map(async ([type, id]) =>
-    (await fetch(`https://api.cloudinary.com/v1_1/${env.CL_CLOUD}/resources/${type}/upload/${id}`, { headers: { authorization: `Basic ${btoa(`${env.CL_KEY}:${env.CL_SECRET}`)}` } })).json()));
-  if (!v.bytes || !r.bytes) return json({ error: 'Upload পাওয়া যায়নি' }, 400);
-  if (used + v.bytes + r.bytes > GB) { await destroy(env, uid, b.job); return full(); }
-  await db(env, `backups/${uid}/${b.job}`, { method: 'PUT', body: JSON.stringify({ name: String(b.name || '').slice(0, 80), thumb: b.thumb || '', duration: b.duration || 0, at: Date.now(), bytes: v.bytes + r.bytes, video: v.secure_url, data: r.secure_url }) });
+  const ids = backupIds(uid, b.job, clips);
+  const resources = clips
+    ? [...clips.map((id) => ['video', ids.videos[id], id]), ['raw', ids.raw, null]]
+    : [['video', ids.video, null], ['raw', ids.raw, null]];
+  const uploaded = await Promise.all(resources.map(async ([type, id, clipId]) => {
+    const response = await fetch(`https://api.cloudinary.com/v1_1/${env.CL_CLOUD}/resources/${type}/upload/${id}`, {
+      headers: { authorization: `Basic ${btoa(`${env.CL_KEY}:${env.CL_SECRET}`)}` },
+    });
+    if (!response.ok) return null;
+    return { clipId, type, ...(await response.json()) };
+  }));
+  if (uploaded.some((asset) => !asset?.bytes || !asset.secure_url)) return json({ error: 'Upload পাওয়া যায়নি' }, 400);
+  const bytes = uploaded.reduce((sum, asset) => sum + asset.bytes, 0);
+  if (used + bytes > GB) {
+    await destroy(env, uid, b.job, clips);
+    return full();
+  }
+  const previous = items[b.job]?.clipIds;
+  if (Array.isArray(previous)) {
+    if (clips) await destroyVideos(env, uid, b.job, previous.filter((id) => !clips.includes(id)));
+    else await destroyVideos(env, uid, b.job, previous);
+  } else if (clips && items[b.job]?.video) {
+    await destroyVideos(env, uid, b.job);
+  }
+  const videos = clips ? Object.fromEntries(uploaded.filter((asset) => asset.type === 'video').map((asset) => [asset.clipId, asset.secure_url])) : null;
+  const video = clips ? videos[clips[0]] : uploaded.find((asset) => asset.type === 'video').secure_url;
+  const data = uploaded.find((asset) => asset.type === 'raw').secure_url;
+  await db(env, `backups/${uid}/${b.job}`, { method: 'PUT', body: JSON.stringify({
+    name: String(b.name || '').slice(0, 80), thumb: b.thumb || '', duration: b.duration || 0,
+    at: Date.now(), bytes, video, data, ...(clips && { clipIds: clips, videos }),
+  }) });
   return json({ ok: true });
 }
 
