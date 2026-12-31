@@ -116,8 +116,8 @@ public class CsmMediaPlugin extends Plugin {
             int limit = call.getInt("limit", 30);
             Uri base = video ? MediaStore.Video.Media.EXTERNAL_CONTENT_URI : MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
             String[] cols = video
-                ? new String[] { "_id", "_display_name", "_size", "duration" }
-                : new String[] { "_id", "_display_name", "_size" };
+                ? new String[] { "_id", "_display_name", "_size", "duration", "date_added" }
+                : new String[] { "_id", "_display_name", "_size", "date_added" };
             JSArray items = new JSArray();
             boolean more = false;
             try (Cursor c = getContext().getContentResolver().query(base, cols, null, null, "date_added DESC")) {
@@ -130,6 +130,7 @@ public class CsmMediaPlugin extends Plugin {
                         o.put("name", c.getString(1));
                         o.put("size", c.getLong(2));
                         o.put("duration", video ? c.getLong(3) / 1000.0 : 0);
+                        o.put("dateAdded", c.getLong(video ? 4 : 3));
                         o.put("thumb", thumb(uri, video));
                         items.put(o);
                     } while (c.moveToNext());
@@ -166,18 +167,44 @@ public class CsmMediaPlugin extends Plugin {
         }
     }
 
-    /** বাছাই করা ফাইল app cache-এ কপি করে, যাতে নিজস্ব player চালাতে পারে */
+    /** বাছাই করা media স্থায়ী app storage-এ কপি করে, যাতে draft restart-এর পরও চলে */
     @PluginMethod
     public void open(PluginCall call) {
         String uri = call.getString("uri");
+        String existingPath = call.getString("path", "");
         io.execute(() -> {
             try {
-                File dir = new File(getContext().getCacheDir(), "media");
-                dir.mkdirs();
-                String prefix = call.getString("slot", "video");
+                File dir = new File(getContext().getFilesDir(), "media");
+                if (!dir.exists() && !dir.mkdirs()) throw new Exception("Media storage তৈরি করা যায়নি");
+
+                File source = existingPath.isEmpty() ? null : new File(plain(existingPath)).getCanonicalFile();
+                File persistentDir = dir.getCanonicalFile();
+                File persistentDraftsDir = new File(getContext().getFilesDir(), "drafts").getCanonicalFile();
+                File legacyDir = new File(getContext().getCacheDir(), "media").getCanonicalFile();
+                boolean inPersistentStorage = source != null && (
+                    source.getPath().startsWith(persistentDir.getPath() + File.separator) ||
+                    source.getPath().startsWith(persistentDraftsDir.getPath() + File.separator));
+                boolean inLegacyCache = source != null &&
+                    source.getPath().startsWith(legacyDir.getPath() + File.separator);
+                if (source != null && source.isFile() && (inPersistentStorage || inLegacyCache)) {
+                    if (inPersistentStorage) {
+                        JSObject res = new JSObject();
+                        res.put("path", "file://" + source.getAbsolutePath());
+                        call.resolve(res);
+                        return;
+                    }
+                } else {
+                    source = null;
+                }
+
+                String prefix = call.getString("slot", "video").replaceAll("[^A-Za-z0-9_-]", "");
+                if (prefix.isEmpty()) prefix = "media";
                 File out = new File(dir, prefix + System.nanoTime() + ("video".equals(prefix) ? ".mp4" : ".img"));
-                try (InputStream in = getContext().getContentResolver().openInputStream(Uri.parse(uri));
+                try (InputStream in = source != null
+                        ? new FileInputStream(source)
+                        : getContext().getContentResolver().openInputStream(Uri.parse(uri));
                      OutputStream os = new FileOutputStream(out)) {
+                    if (in == null) throw new Exception("Media file খোলা যায়নি");
                     copy(in, os, 0);
                 }
                 JSObject res = new JSObject();
@@ -287,7 +314,7 @@ public class CsmMediaPlugin extends Plugin {
             try {
                 ContentValues v = new ContentValues();
                 v.put("_display_name", call.getString("name", "design.json"));
-                v.put("mime_type", "application/json");
+                v.put("mime_type", call.getString("mimeType", "application/json"));
                 v.put("relative_path", "Download/CSMCaption");
                 item = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
                 try (OutputStream os = cr.openOutputStream(item)) {
@@ -328,6 +355,13 @@ public class CsmMediaPlugin extends Plugin {
         return dir;
     }
 
+    private File draftDir(String name) {
+        String safeName = name == null ? "" : name.replaceAll("[^A-Za-z0-9_-]", "_");
+        File dir = new File(new File(getContext().getFilesDir(), "drafts"), safeName.isEmpty() ? "tmp" : safeName);
+        if (!dir.exists() && !dir.mkdirs()) throw new IllegalStateException("Draft storage তৈরি করা যায়নি");
+        return dir;
+    }
+
     private static String plain(String path) {
         return path.replace("file://", "");
     }
@@ -336,12 +370,18 @@ public class CsmMediaPlugin extends Plugin {
     @PluginMethod
     public void ensureDir(PluginCall call) {
         io.execute(() -> {
-            File dir = renderDir(call.getString("name", "tmp"));
-            File[] old = dir.listFiles();
-            if (old != null) for (File f : old) f.delete();
-            JSObject res = new JSObject();
-            res.put("path", "file://" + dir.getAbsolutePath());
-            call.resolve(res);
+            try {
+                File dir = call.getBoolean("persistent", false)
+                    ? draftDir(call.getString("name", "tmp"))
+                    : renderDir(call.getString("name", "tmp"));
+                File[] old = dir.listFiles();
+                if (old != null) for (File f : old) f.delete();
+                JSObject res = new JSObject();
+                res.put("path", "file://" + dir.getAbsolutePath());
+                call.resolve(res);
+            } catch (Exception e) {
+                call.reject(String.valueOf(e.getMessage()));
+            }
         });
     }
 
@@ -350,7 +390,10 @@ public class CsmMediaPlugin extends Plugin {
     public void writeBytes(PluginCall call) {
         io.execute(() -> {
             try {
-                File f = new File(renderDir(call.getString("dir", "render")), call.getString("name", "file.bin"));
+                File dir = call.getBoolean("persistent", false)
+                    ? draftDir(call.getString("dir", "render"))
+                    : renderDir(call.getString("dir", "render"));
+                File f = new File(dir, call.getString("name", "file.bin"));
                 try (OutputStream os = new FileOutputStream(f, call.getBoolean("append", false))) {
                     os.write(Base64.decode(call.getString("base64", ""), Base64.DEFAULT));
                 }
