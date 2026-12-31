@@ -216,6 +216,21 @@ public class CsmMediaPlugin extends Plugin {
         });
     }
 
+    @PluginMethod
+    public void stat(PluginCall call) {
+        io.execute(() -> {
+            try {
+                File file = new File(plain(call.getString("path", ""))).getCanonicalFile();
+                if (!file.isFile() || !file.canRead()) throw new Exception("Media file পড়া যায়নি");
+                JSObject result = new JSObject();
+                result.put("size", file.length());
+                call.resolve(result);
+            } catch (Exception e) {
+                call.reject(String.valueOf(e.getMessage()));
+            }
+        });
+    }
+
     /** Timeline-এর জন্য ভিডিওর ছোট ছোট ছবি + অডিও ট্র্যাক আছে কিনা */
     @PluginMethod
     public void frames(PluginCall call) {
@@ -583,8 +598,14 @@ public class CsmMediaPlugin extends Plugin {
 
             List<Effect> video = new ArrayList<>();
             video.add(FrameDropEffect.createDefaultFrameDropEffect(call.getInt("fps", 60) / speed));
-            video.add(Presentation.createForWidthAndHeight(width, height, Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP));
+            int layout = "fit".equals(spec.optString("fit", "fill"))
+                ? Presentation.LAYOUT_SCALE_TO_FIT
+                : Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP;
+            video.add(Presentation.createForWidthAndHeight(width, height, layout));
             video.add((RgbMatrix) (timeUs, useHdr) -> grade);
+            org.json.JSONObject transform = spec.optJSONObject("transform");
+            if (spec.has("transformMotion")) video.add(clipMotion(samples(spec.getJSONArray("transformMotion")), width / (float) height));
+            else if (transform != null) video.add(clipTransform(transform, width / (float) height));
             if (i == 0 && "zoom".equals(intro)) video.add(zoomIn(call.getInt("introMs", 600) * 1000L * speed));
             // JSON design-এর zoom/shake/রং: শুধু ভিডিওতে লাগে, তার ওপরে overlay বসে
             if (spec.has("motion")) video.add(motion(samples(spec.getJSONArray("motion")), width / (float) height));
@@ -595,7 +616,8 @@ public class CsmMediaPlugin extends Plugin {
             JSObject captions = toJSObject(spec.getJSONObject("captions"));
             overlays.add(cueOverlay(captions, (float) captions.getDouble("x"), (float) captions.getDouble("y")));
             TextureOverlay fade = fadeOverlay(
-                intro, outro, call.getInt("introMs", 600), call.getInt("outroMs", 600),
+                intro, outro, spec.optInt("introMs", call.getInt("introMs", 600)),
+                spec.optInt("outroMs", call.getInt("outroMs", 600)),
                 (endMs - startMs) * 1000L, speed, width, height
             );
             if (fade != null) overlays.add(fade);
@@ -675,6 +697,47 @@ public class CsmMediaPlugin extends Plugin {
                 matrix.postRotate(-s[4]);
                 matrix.postScale(1f / aspect, 1f);
                 matrix.postTranslate(2f * s[2], -2f * s[3]);
+                return matrix;
+            }
+        };
+    }
+
+    private MatrixTransformation clipTransform(org.json.JSONObject spec, float aspect) {
+        float scale = (float) spec.optDouble("scale", 1);
+        float x = (float) spec.optDouble("x", 0);
+        float y = (float) spec.optDouble("y", 0);
+        float rotation = (float) spec.optDouble("rotation", 0);
+        float sx = scale * (spec.optBoolean("flipX", false) ? -1 : 1);
+        float sy = scale * (spec.optBoolean("flipY", false) ? -1 : 1);
+        return new MatrixTransformation() {
+            @Override
+            public Matrix getMatrix(long presentationTimeUs) {
+                Matrix matrix = new Matrix();
+                matrix.postScale(sx, sy);
+                matrix.postScale(aspect, 1f);
+                matrix.postRotate(-rotation);
+                matrix.postScale(1f / aspect, 1f);
+                matrix.postTranslate(2f * x, -2f * y);
+                return matrix;
+            }
+        };
+    }
+
+    /** [ms, scaleX, scaleY, x, y, rotation] for animated clip transforms */
+    private MatrixTransformation clipMotion(float[][] list, float aspect) {
+        return new MatrixTransformation() {
+            private long first = C.TIME_UNSET;
+
+            @Override
+            public Matrix getMatrix(long presentationTimeUs) {
+                if (first == C.TIME_UNSET) first = presentationTimeUs;
+                float[] s = sampleAt(list, (presentationTimeUs - first) / 1000f);
+                Matrix matrix = new Matrix();
+                matrix.postScale(s[1], s[2]);
+                matrix.postScale(aspect, 1f);
+                matrix.postRotate(-s[5]);
+                matrix.postScale(1f / aspect, 1f);
+                matrix.postTranslate(2f * s[3], -2f * s[4]);
                 return matrix;
             }
         };
