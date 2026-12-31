@@ -14,11 +14,16 @@ The selected server is used for the complete run. Captions are proofread for spe
 - One-tap Music Reel, Long Music Video, Short/Reel, and Status templates that apply caption styling, font, ratio, and transitions before caption generation.
 - Custom templates sync to the signed-in account; publishing adds them to the community gallery with report-based auto-hiding and per-account rate limits.
 - 22 caption templates, 6 animations, and Bengali fonts.
-- Video filters, adjustments, transitions, text, stickers, music, and voiceover; audio timeline tracks include waveforms. The timeline supports multiple video clips with insert-at-playhead, drag-to-reorder, ripple delete, two-sided clip trim, playhead split, zoom, and snapping. Captions and visual layers stay aligned with their source clip as the sequence changes.
+- Manual subtitle layers with SRT/VTT import and export alongside word-timed AI captions.
+- Video filters, adjustments, transitions, text, stickers, music, imported multi-file audio tracks, and voiceover; audio tracks include waveforms, can be repositioned, vertically reordered, muted, trimmed, split, duplicated, and faded in/out independently, and are peak-protected during export mixing. The video timeline supports multi-select import, insert-at-playhead, drag-to-reorder, ripple delete, two-sided trim, playhead split, zoom, and snapping. Multiple images can be imported as overlay layers. Captions and visual layers stay aligned with their source clip as the sequence changes.
 - On-device video editing and export; only short audio chunks are sent to the selected caption service.
-- Local drafts preserve multi-clip projects; cloud backup currently supports single-video drafts. Export progress is shown in-app.
+- Local drafts preserve multi-clip projects. Imported media and restored cloud-backup videos are stored in persistent private app storage; cloud backup currently supports single-video drafts. Export progress is shown in-app, with selectable resolution/frame rate and a custom output filename.
 - Persistent personal fonts, with admin-shared fonts shown first in the library.
 - In-app admin notifications when a new account is created.
+
+## Editor upgrade plan
+
+See [`UPGRADE_PLAN.md`](UPGRADE_PLAN.md) for the phased rebuild scope, current implementation status, and verified limitations.
 
 ## Build and deploy
 
