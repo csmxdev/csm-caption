@@ -1,10 +1,25 @@
 // draft save, undo/redo, export option, admin panel
 const dbp = new Promise((ok, no) => { const r = indexedDB.open('csm', 1); r.onupgradeneeded = () => r.result.createObjectStore('d', { keyPath: 'job' }); r.onsuccess = () => ok(r.result); r.onerror = no; });
 const tx = async (mode, fn) => { const db = await dbp; return new Promise((ok, no) => { const t = db.transaction('d', mode), r = fn(t.objectStore('d')); t.oncomplete = () => ok(r.result); t.onerror = no; }); };
+let historyAssets = new Map(), historyAssetIds = new WeakMap();
+function historyAsset(blob, buffer) {
+  if (!blob) return '';
+  let id = historyAssetIds.get(blob);
+  if (!id) { id = newId(); historyAssetIds.set(blob, id); }
+  historyAssets.set(id, { blob, buffer });
+  return id;
+}
 const state = () => ({
   lines: P.lines, edit: P.edit, style, design: P.design || null, tracks: P.tracks || {},
   clips: P.clips?.map(({ frames, ...clip }) => ({ ...clip, local: clip.path })) || [],
   selectedClipId: P.selectedClipId, activeClipIndex: P.activeClipIndex,
+  name: P.name, wm: P.wm,
+  music: P.music && { assetId: historyAsset(P.music.blob, P.music.buffer), name: P.music.name, volume: P.music.volume, duck: P.music.duck },
+  voices: P.voices.map(({ blob, buffer, t, volume, muted, name, trimStart, trimEnd, fadeIn, fadeOut }) => ({
+    assetId: historyAsset(blob, buffer), t, volume, name, trimStart, trimEnd,
+    muted: !!muted, fadeIn: fadeIn || 0, fadeOut: fadeOut || 0,
+  })),
+  font: P.fontBlob && { assetId: historyAsset(P.fontBlob), id: P.fontId, name: P.fontName },
   layers: P.layers.map(({ img, ...l }) => (img ? { ...l, src: img.src } : l)),
 });
 const layersFrom = (list) => Promise.all(list.map(async ({ src, ...l }) => { if (src) { l.img = new Image(); l.img.src = src; await l.img.decode(); } return l; }));
@@ -17,11 +32,17 @@ function save(force) {
   saved = key;
   tx('readwrite', (s) => s.put({ job: P.job, at: Date.now(), uri: P.uri, local: P.local, name: P.name, thumb: P.thumb, duration: P.duration, wm: P.wm, pos: projectTime(), templateId: P.templateId || '', templateName: P.templateName || '', ...JSON.parse(JSON.stringify(state())),
     music: P.music && { blob: P.music.blob, name: P.music.name, volume: P.music.volume, duck: P.music.duck },
-    voices: P.voices.map(({ t, volume, blob }) => ({ t, volume, blob })), font: P.fontBlob && { blob: P.fontBlob, id: P.fontId, name: P.fontName } })).catch(() => { saved = ''; toast('Draft save হয়নি'); });
+    voices: P.voices.map(({ t, volume, muted, blob, name, trimStart, trimEnd, fadeIn, fadeOut }) => ({
+      t, volume, muted: !!muted, blob, name, trimStart, trimEnd, fadeIn: fadeIn || 0, fadeOut: fadeOut || 0,
+    })), font: P.fontBlob && { blob: P.fontBlob, id: P.fontId, name: P.fontName } })).catch(() => { saved = ''; toast('Draft save হয়নি'); });
 }
 function tick() {
   if (!P || P.loading || task || grab || !vid.paused || screen !== 'editor') return;
-  if (P.job !== job_) { job_ = P.job; undo = []; redos = []; last = seen = JSON.stringify(state()); }
+  if (P.job !== job_) {
+    job_ = P.job; undo = []; redos = []; saved = '';
+    historyAssets = new Map(); historyAssetIds = new WeakMap();
+    last = seen = JSON.stringify(state());
+  }
   const now = JSON.stringify(state());
   if (now !== last && now === seen) { undo.push(last); if (undo.length > 50) undo.shift(); redos = []; last = now; }
   seen = now; save();
@@ -34,10 +55,35 @@ async function travel(from, to) {
   const now = JSON.stringify(state());
   if (now !== last) { undo.push(last); redos = []; last = now; }
   if (!from().length) return;
+  const s = JSON.parse(from().at(-1));
+  const musicAsset = s.music && historyAssets.get(s.music.assetId);
+  const voiceAssets = s.voices.map((voice) => historyAssets.get(voice.assetId));
+  const fontBlob = s.font ? historyAssets.get(s.font.assetId)?.blob : null;
+  if (s.music && !musicAsset?.blob) return toast('Undo history-এর audio আর পাওয়া যাচ্ছে না');
+  if (voiceAssets.some((asset) => !asset?.blob || !asset.buffer)) return toast('Undo history-এর voice recording আর পাওয়া যাচ্ছে না');
+  if (s.font && !fontBlob) return toast('Undo history-এর font আর পাওয়া যাচ্ছে না');
   to().push(last); last = seen = from().pop();
-  const s = JSON.parse(last);
   const playhead = projectTime();
-  P.lines = s.lines; P.design = s.design; P.tracks = s.tracks; designText = ''; P.edit = s.edit; Object.assign(style, s.style); P.layers = await layersFrom(s.layers); P.sel = P.pick = -1;
+  $('music').pause();
+  const oldMusicUrl = $('music').src;
+  if (oldMusicUrl.startsWith('blob:')) URL.revokeObjectURL(oldMusicUrl);
+  for (const voice of P.voices) {
+    voice.audio.pause();
+    if (voice.audio.src.startsWith('blob:')) URL.revokeObjectURL(voice.audio.src);
+  }
+  P.lines = s.lines; P.design = s.design; P.tracks = s.tracks; P.name = s.name; P.wm = s.wm;
+  designText = ''; P.edit = s.edit; style = { ...s.style }; P.layers = await layersFrom(s.layers); P.sel = P.pick = -1;
+  P.music = s.music ? { ...s.music, ...musicAsset } : null;
+  if (P.music) $('music').src = URL.createObjectURL(P.music.blob);
+  else $('music').removeAttribute('src');
+  P.voices = s.voices.map((voice, index) => {
+    const asset = voiceAssets[index];
+    return { ...voice, ...asset, audio: new Audio(URL.createObjectURL(asset.blob)) };
+  });
+  P.fontBlob = fontBlob;
+  P.fontId = s.font?.id || null;
+  P.fontName = s.font?.name || '';
+  $('editorProjectName').textContent = P.name || 'New project';
   if (s.clips?.length) {
     P.clips = s.clips;
     P.selectedClipId = s.selectedClipId || P.clips[0].id;
@@ -49,9 +95,15 @@ async function travel(from, to) {
   }
   applyLook(); fit(); drawTimeline(); if (panel) openPanel(panel);
 }
-const select = (id, opts, def) => { const n = el('select', { id }, ...opts.map(([v, t]) => el('option', { value: v, textContent: t }))); n.value = store.get(id) || def; n.onchange = () => store.set(id, n.value); return n; };
-$('exportResolution').append(select('res', [240, 360, 720, 1080].map((v) => [v, v + 'p']), 720));
-$('exportFps').append(select('fps', [25, 30, 50, 60, 120].map((v) => [v, v + ' fps']), 60));
+const select = (id, opts, def) => {
+  const n = el('select', { id }, ...opts.map(([v, t]) => el('option', { value: v, textContent: t })));
+  const saved = store.get(id);
+  n.value = opts.some(([value]) => String(value) === saved) ? saved : def;
+  n.onchange = () => store.set(id, n.value);
+  return n;
+};
+$('exportResolution').append(select('res', [240, 360, 480, 720, 1080].map((v) => [v, v + 'p']), 720));
+$('exportFps').append(select('fps', [24, 25, 30, 50, 60].map((v) => [v, v + ' fps']), 30));
 
 const drafts = el('div', { id: 'drafts' }); $('home').querySelector('.home-section').after(drafts);
 let draftFilter = 'recent';
@@ -180,9 +232,9 @@ async function download(job, item) {
     const raw = await downloadWithProgress(item.data, 'Downloading project settings');
     const d = await pack(JSON.parse(await raw.text()), blobOf);
     const video = await downloadWithProgress(item.video, 'Downloading video'), dir = `restore-${job}`;
-    await Media.ensureDir({ name: dir });
+    await Media.ensureDir({ name: dir, persistent: true });
     let out;
-    for (let i = 0; i < video.size; i += 1 << 19) out = await Media.writeBytes({ dir, name: 'video.mp4', base64: await base64Of(video.slice(i, i + (1 << 19))), append: i > 0 });
+    for (let i = 0; i < video.size; i += 1 << 19) out = await Media.writeBytes({ dir, name: 'video.mp4', persistent: true, base64: await base64Of(video.slice(i, i + (1 << 19))), append: i > 0 });
     const restoredClips = d.clips?.map((clip, index) => ({
       ...clip, local: index === 0 ? out.path : clip.local, path: index === 0 ? out.path : clip.path,
     }));
@@ -195,42 +247,75 @@ async function download(job, item) {
 async function openDraft(d) {
   try {
     const clips = d.clips?.length ? await Promise.all(d.clips.map(async (clip, index) => {
-      const path = clip.local || clip.path || (index === 0 && d.local) || (await Media.open({ uri: clip.uri || d.uri, slot: 'video' })).path;
+      const path = (await Media.open({
+        uri: clip.uri || d.uri, path: clip.local || clip.path || (index === 0 && d.local) || '', slot: 'video',
+      })).path;
       return { ...clip, path, src: Cap.convertFileSrc(path), sourceDuration: clip.sourceDuration || clip.out };
     })) : (() => null)();
-    const legacyPath = clips ? null : d.local || (await Media.open({ uri: d.uri, slot: 'video' })).path;
+    const legacyPath = clips ? null : (await Media.open({ uri: d.uri, path: d.local || '', slot: 'video' })).path;
     const restoredClips = clips || [{
       id: newId(), uri: d.uri, path: legacyPath, src: Cap.convertFileSrc(legacyPath), name: d.name,
       sourceDuration: d.duration, in: 0, out: d.duration,
     }];
     const activeClipIndex = Math.max(0, Math.min(d.activeClipIndex || 0, restoredClips.length - 1));
     const activeClip = restoredClips[activeClipIndex];
-    const layers = await layersFrom(d.layers);
+    const layers = await layersFrom(d.layers || []);
+    const music = d.music
+      ? { ...d.music, buffer: await decodeAudio(await d.music.blob.arrayBuffer()) }
+      : null;
+    const voices = await Promise.all((d.voices || []).map(async (voice) => {
+      const buffer = await decodeAudio(await voice.blob.arrayBuffer());
+      const minimum = Math.min(0.1, buffer.duration);
+      const trimStart = clamp(Number(voice.trimStart) || 0, 0, Math.max(0, buffer.duration - minimum));
+      const trimEnd = clamp(
+        Number.isFinite(voice.trimEnd) ? voice.trimEnd : buffer.duration,
+        trimStart + minimum,
+        buffer.duration,
+      );
+      const fadeMax = (trimEnd - trimStart) / 2;
+      return {
+        ...voice, buffer, trimStart, trimEnd,
+        muted: !!voice.muted,
+        fadeIn: clamp(Number(voice.fadeIn) || 0, 0, fadeMax),
+        fadeOut: clamp(Number(voice.fadeOut) || 0, 0, fadeMax),
+      };
+    }));
+    let fontFace = null;
+    if (d.font) {
+      const family = d.font.id ? `CsmUploaded${d.font.id}` : 'CsmCustom';
+      fontFace = await new FontFace(family, await d.font.blob.arrayBuffer()).load();
+    }
+    const projectStyle = { ...DEFAULT_STYLE, ...(d.style || {}) };
+    if (fontFace && d.style?.font === 'CsmCustom') projectStyle.font = fontFace.family;
+    $('music').pause();
+    if ($('music').src.startsWith('blob:')) URL.revokeObjectURL($('music').src);
+    for (const voice of P?.voices || []) {
+      voice.audio.pause();
+      if (voice.audio.src.startsWith('blob:')) URL.revokeObjectURL(voice.audio.src);
+    }
     P = {
       ...d, clips: restoredClips, activeClipIndex, selectedClipId: d.selectedClipId || activeClip.id,
       path: activeClip.path, src: activeClip.src, loadedClipId: activeClip.id,
       duration: restoredClips.reduce((sum, clip) => sum + clip.out - clip.in, 0),
-      layers, sel: -1, pick: -1, hasAudio: true, music: null, voices: [], fontId: null, restored: true, loading: true,
+      edit: d.edit || newEdit(d.duration), layers, sel: -1, pick: -1,
+      hasAudio: restoredClips.some((clip) => clip.hasAudio !== false),
+      music, voices: voices.map((voice) => ({ ...voice, audio: new Audio(URL.createObjectURL(voice.blob)) })),
+      fontId: d.font?.id || null, fontName: d.font?.name || '', fontBlob: d.font?.blob || null,
+      restored: true, loading: true,
     };
+    style = projectStyle;
+    if (fontFace) document.fonts.add(fontFace);
     captureClipOwnership();
     syncClipTimeline();
-    Object.assign(style, d.style); $('music').removeAttribute('src');
-    if (d.music) { P.music = { ...d.music, buffer: await decodeAudio(await d.music.blob.arrayBuffer()) }; $('music').src = URL.createObjectURL(d.music.blob); }
-    for (const v of d.voices) P.voices.push({ ...v, buffer: await decodeAudio(await v.blob.arrayBuffer()), audio: new Audio(URL.createObjectURL(v.blob)) });
-    if (d.font) {
-      const family = d.font.id ? `CsmUploaded${d.font.id}` : 'CsmCustom';
-      const f = new FontFace(family, await d.font.blob.arrayBuffer());
-      document.fonts.add(await f.load());
-      Object.assign(P, { fontId: d.font.id, fontName: d.font.name, fontBlob: d.font.blob });
-      if (d.style?.font === 'CsmCustom') style.font = family;
-    }
+    $('music').removeAttribute('src');
+    if (P.music) $('music').src = URL.createObjectURL(P.music.blob);
     vid.addEventListener('loadeddata', () => {
       P.loading = false;
       seekProjectTime(Math.min(d.pos || 0, P.duration - 0.01), false);
     }, { once: true });
     vid.src = P.src;
     $('film').replaceChildren(); show('editor'); drawTimeline(); applyLook();
-  } catch { toast('Draft খোলা গেল না। মূল ভিডিওটা ফোনে আছে কিনা দেখুন'); }
+  } catch (error) { toast(`❌ Draft খোলা যায়নি: ${error?.message || 'মূল ভিডিও বা project asset পাওয়া যায়নি'}`); }
 }
 
 const admin = (body) => apiFetch('/api/admin', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });

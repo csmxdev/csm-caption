@@ -102,16 +102,37 @@ const decodeAudio = (buf) => new OfflineAudioContext(2, 1, AUDIO_RATE).decodeAud
 /** original (speed আগেই বসানো), music আর voiceover মিশিয়ে output সময়ের একটা AudioBuffer */
 async function mixAudio({ length, original, music, voices }) {
   const ctx = new OfflineAudioContext(2, Math.max(1, Math.round(length * AUDIO_RATE)), AUDIO_RATE);
-  const play = (buffer, at, volume, loop) => {
+  const play = (buffer, at, volume, loop, offset = 0, duration = null, fadeIn = 0, fadeOut = 0) => {
     const src = ctx.createBufferSource(), g = ctx.createGain();
-    src.buffer = buffer; src.loop = !!loop; g.gain.value = volume;
+    src.buffer = buffer; src.loop = !!loop;
     src.connect(g).connect(ctx.destination);
-    src.start(Math.max(0, at), Math.max(0, -at));
+    const when = Math.max(0, at), skip = Math.max(0, -at), sourceAt = offset + skip;
+    let outputDuration;
+    if (duration == null) {
+      outputDuration = buffer.duration - sourceAt;
+      src.start(when, sourceAt);
+    }
+    else {
+      const available = Math.min(duration - skip, buffer.duration - sourceAt);
+      if (available <= 0) return g.gain;
+      outputDuration = available;
+      src.start(when, sourceAt, available);
+    }
+    const fadeInLeft = Math.max(0, fadeIn - skip), fadeOutLength = Math.min(fadeOut, outputDuration);
+    const startingGain = fadeIn > skip ? volume * skip / fadeIn : volume;
+    g.gain.setValueAtTime(fadeInLeft ? startingGain : volume, when);
+    if (fadeInLeft) g.gain.linearRampToValueAtTime(volume, when + Math.min(fadeInLeft, outputDuration));
+    if (fadeOutLength) {
+      g.gain.setValueAtTime(volume, when + outputDuration - fadeOutLength);
+      g.gain.linearRampToValueAtTime(0, when + outputDuration);
+    }
     return g.gain;
   };
   if (original?.buffer) play(original.buffer, 0, original.volume);
   for (const segment of original?.segments || []) play(segment.buffer, segment.at, segment.volume);
-  for (const v of voices) if (v.at < length) play(v.buffer, v.at, v.volume);
+  for (const v of voices) if (v.at < length) {
+    play(v.buffer, v.at, v.volume, false, v.offset || 0, v.duration, v.fadeIn || 0, v.fadeOut || 0);
+  }
   if (music) {
     const g = play(music.buffer, 0, music.volume, true);
     const fade = Math.min(1.5, length / 4);
@@ -121,7 +142,22 @@ async function mixAudio({ length, original, music, voices }) {
     };
     for (let t = 0; t < length; t += 0.1) g.setTargetAtTime(level(t), t, 0.08);
   }
-  return ctx.startRendering();
+  const mixed = await ctx.startRendering(), channels = Array.from(
+    { length: mixed.numberOfChannels },
+    (_, index) => mixed.getChannelData(index),
+  );
+  let peak = 0;
+  for (const channel of channels) {
+    for (const sample of channel) {
+      const magnitude = Math.abs(sample);
+      if (magnitude > peak) peak = magnitude;
+    }
+  }
+  if (peak > 0.89) {
+    const gain = 0.89 / peak;
+    for (const channel of channels) for (let i = 0; i < channel.length; i++) channel[i] *= gain;
+  }
+  return mixed;
 }
 
 /** 16-bit stereo WAV; বড় হতে পারে বলে টুকরো টুকরো করে দেয় */

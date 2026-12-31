@@ -260,9 +260,14 @@ input[type=range]::-webkit-slider-thumb{appearance:none;width:18px;height:18px;b
 input[type=range]::-moz-range-thumb{width:13px;height:13px;border:3px solid #fff;border-radius:50%;background:var(--a);box-shadow:0 2px 8px #0006}
 .contacts{gap:12px}
 #pickerTools{display:grid;grid-template-columns:1fr 130px;gap:9px}
+#multiActions{grid-column:1/-1;display:flex;gap:8px}
+#multiActions button{flex:1}
+#multiActions .primary{color:#08121f}
 #pickerTools input,#pickerTools select{background:var(--surface);border-color:var(--stroke);min-width:0}
 #grid{gap:8px}
 .item{border-radius:13px;border:1px solid var(--stroke)}
+.item.selected{outline:3px solid var(--b);outline-offset:-3px}
+.item .selection-check{position:absolute;top:7px;left:7px;z-index:2;display:grid;place-items:center;width:23px;height:23px;border-radius:50%;background:var(--b);color:#07131d;font-size:14px;font-weight:900}
 .item small{position:absolute;left:0;right:0;bottom:0;padding:16px 6px 6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left;font-size:9px;background:linear-gradient(transparent,#000c)}
 .item span{z-index:1}
 #editor{gap:8px}
@@ -333,6 +338,9 @@ input[type=range]::-moz-range-thumb{width:13px;height:13px;border:3px solid #fff
 .export-card{gap:16px}
 .export-option{display:grid;grid-template-columns:1fr auto;gap:12px;align-items:center;padding:13px;background:var(--surface-raised);border:1px solid var(--stroke);border-radius:14px;font-size:13px}
 .export-option select{width:auto;min-width:105px;background:var(--surface);padding:9px 11px}
+.export-option.export-filename{grid-template-columns:1fr}
+.export-option.export-filename input{width:100%;min-width:0;background:var(--surface);padding:10px 11px}
+.audio-edit{display:grid;gap:8px;padding:10px;border:1px solid var(--stroke);border-radius:12px;background:var(--surface-raised)}
 .export-hint{padding:11px;border-radius:12px;background:color-mix(in srgb,var(--a) 12%,var(--surface));font-size:11px;color:var(--dim);line-height:1.55}
 #exportStart{display:flex;justify-content:space-between;align-items:center}
 .notification-list{display:grid;gap:8px}

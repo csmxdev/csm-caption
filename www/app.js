@@ -50,8 +50,8 @@ document.querySelectorAll('[data-back]').forEach((b) => { b.innerHTML = icon('ba
 document.querySelectorAll('.eye').forEach((b) => { b.innerHTML = icon('eye'); b.onclick = () => ($(b.dataset.for).type = $(b.dataset.for).type === 'password' ? 'text' : 'password'); });
 $('openSettings').innerHTML = icon('gear');
 $('closePanel').innerHTML = icon('close');
-$('undo').onclick = () => travel(() => undo, () => redos);
-$('redo').onclick = () => travel(() => redos, () => undo);
+$('undo').onclick = () => travel(() => undo, () => redos).catch((error) => toast(`❌ Undo/redo failed: ${error.message}`));
+$('redo').onclick = () => travel(() => redos, () => undo).catch((error) => toast(`❌ Undo/redo failed: ${error.message}`));
 $('watermarkRemove').onclick = () => askPin();
 let toastTimer;
 function toast(t) { $('toast').textContent = t; $('toast').hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => ($('toast').hidden = true), 3500); }
@@ -185,14 +185,29 @@ $('logout').onclick = signOut;
 
 /* ---------- নিজস্ব picker ---------- */
 let pickType = 'video', offset = 0, onPick = null, pickRun = 0, pickerItems = [];
-function openPicker(type, done) {
+let multiPickAllowed = false, multiPickMode = false, selectedMedia = new Map();
+function pickerMultiState() {
+  $('multiActions').hidden = !multiPickAllowed;
+  $('multiPickToggle').hidden = !multiPickAllowed;
+  $('pickSelected').hidden = !multiPickMode;
+  $('multiPickToggle').textContent = multiPickMode ? 'একটি করে বাছুন' : 'একাধিক বাছুন';
+  $('pickSelected').textContent = `${selectedMedia.size}টি নির্বাচিত যোগ করুন`;
+  $('pickSelected').disabled = selectedMedia.size === 0;
+}
+function openPicker(type, done, allowMultiple = false) {
   pickType = type; onPick = done; offset = 0; pickRun++;
+  multiPickAllowed = allowMultiple;
+  multiPickMode = false;
+  selectedMedia.clear();
   $('pickTitle').textContent = type === 'video' ? 'ভিডিও বাছুন' : 'ছবি বাছুন';
   pickerItems = [];
   $('grid').replaceChildren();
-  $('pickerTools').hidden = type !== 'video';
+  $('pickerTools').hidden = type !== 'video' && !allowMultiple;
+  $('mediaSearch').hidden = type !== 'video';
+  $('mediaSort').hidden = type !== 'video';
   $('mediaSearch').value = '';
   $('mediaSort').value = 'recent';
+  pickerMultiState();
   show('picker'); loadMore();
 }
 function renderPicker() {
@@ -204,16 +219,38 @@ function renderPicker() {
       : sort === 'smallest' ? (a.size || 0) - (b.size || 0)
         : (b.dateAdded || 0) - (a.dateAdded || 0));
   $('grid').replaceChildren(...items.map((it) => {
-    const b = el('button', { className: 'item', 'aria-label': it.name || 'Media file' },
+    const selected = selectedMedia.has(it.uri);
+    const b = el('button', { className: `item${selected ? ' selected' : ''}`, 'aria-label': it.name || 'Media file', 'aria-pressed': String(selected) },
       el('img', { src: it.thumb || 'icon.png', alt: '', onerror: (e) => { e.target.onerror = null; e.target.src = 'icon.png'; } }));
     if (pickType === 'video') b.append(el('span', { textContent: clock(it.duration) }));
+    if (multiPickMode && selected) b.append(el('i', { className: 'selection-check', textContent: '✓', 'aria-hidden': 'true' }));
     b.append(el('small', { textContent: it.name || '' }));
-    b.onclick = () => onPick(it);
+    b.onclick = () => {
+      if (!multiPickMode) return onPick(it);
+      if (selectedMedia.has(it.uri)) selectedMedia.delete(it.uri);
+      else selectedMedia.set(it.uri, it);
+      pickerMultiState();
+      renderPicker();
+    };
     return b;
   }));
   $('pickMsg').textContent = items.length ? '' : query ? 'এই নামে কোনো media নেই' : offset ? '' : 'কিছু পাওয়া যায়নি';
 }
 for (const id of ['mediaSearch', 'mediaSort']) $(id).addEventListener(id === 'mediaSearch' ? 'input' : 'change', renderPicker);
+$('multiPickToggle').onclick = () => {
+  multiPickMode = !multiPickMode;
+  selectedMedia.clear();
+  pickerMultiState();
+  renderPicker();
+};
+$('pickSelected').onclick = () => {
+  if (!selectedMedia.size || !onPick) return;
+  const items = [...selectedMedia.values()];
+  selectedMedia.clear();
+  multiPickMode = false;
+  pickerMultiState();
+  onPick(items);
+};
 async function loadMore() {
   const run = pickRun;
   $('pickMsg').textContent = 'লোড হচ্ছে…'; $('more').hidden = true;
@@ -230,13 +267,16 @@ async function loadMore() {
   }
 }
 $('more').onclick = loadMore;
-$('newProject').onclick = () => openPicker('video', startProject);
+$('newProject').onclick = () => openPicker('video', startProject, true);
 
-let pendingMedia = null, activeTemplateCategory = '', savedTemplates = { mine: [], community: [] };
-async function startProject(it) {
-  if (it.size > 100e6) return toast('ফাইল ১০০MB-এর বেশি');
-  if (it.duration > 900) return toast('ভিডিও ১৫ মিনিটের বেশি');
-  pendingMedia = it;
+let pendingMedia = null, pendingExtraMedia = [], activeTemplateCategory = '', savedTemplates = { mine: [], community: [] };
+async function startProject(selection) {
+  const items = (Array.isArray(selection) ? selection : [selection]).filter(Boolean);
+  if (!items.length) return;
+  if (items.some((item) => item.size > 100e6)) return toast('প্রতিটি ভিডিও ১০০MB-এর ছোট হতে হবে');
+  if (items.some((item) => item.duration <= 0) || items.reduce((sum, item) => sum + item.duration, 0) > 900) return toast('Project সর্বোচ্চ ১৫ মিনিট হতে পারবে');
+  pendingMedia = items[0];
+  pendingExtraMedia = items.slice(1);
   $('templateSetup').hidden = false;
   $('templateMessage').textContent = '';
   $('templateTitle').textContent = 'কোন style-এ বানাবেন?';
@@ -323,7 +363,7 @@ $('saveTemplateForm').onsubmit = async (event) => {
 
 function closeTemplateChooser(clear = true) {
   $('templateSetup').hidden = true;
-  if (clear) pendingMedia = null;
+  if (clear) { pendingMedia = null; pendingExtraMedia = []; }
 }
 
 async function openTemplateCategory(category) {
@@ -386,6 +426,7 @@ async function openTemplateCategory(category) {
 
 async function launchTemplate(template, autoCaption = true) {
   const item = pendingMedia;
+  const extraMedia = pendingExtraMedia;
   if (!item) return;
   closeTemplateChooser();
   $('pickMsg').textContent = 'খোলা হচ্ছে…';
@@ -400,13 +441,22 @@ async function launchTemplate(template, autoCaption = true) {
       music: null, voices: [], templateId: template?.id || '', templateName: template?.name || '',
       templateAutoCaption: !!template && autoCaption, clips: [clip], activeClipIndex: 0, selectedClipId: clip.id, loadedClipId: clip.id,
     };
+    const shouldAutoCaption = P.templateAutoCaption;
+    if (extraMedia.length) P.templateAutoCaption = false;
     $('editorProjectName').textContent = item.name || 'New project';
     vid.src = P.src;
     $('film').replaceChildren(); $('music').removeAttribute('src');
     $('ratioLabel').textContent = P.edit.ratio === 'original' ? 'Original' : P.edit.ratio;
     history.replaceState({ name: 'editor' }, ''); show('editor', false);
+    if (extraMedia.length) {
+      await insertVideoBatch(extraMedia, 'append', false);
+      if (shouldAutoCaption) {
+        if (P.hasAudio) openCaptionSetup();
+        else toast('Template apply হয়েছে, তবে ভিডিওতে audio নেই—caption তৈরি করা যাবে না।');
+      }
+    }
     drawTimeline(); applyLook();
-  } catch (e) { pendingMedia = item; toast('❌ ' + e.message); }
+  } catch (e) { pendingMedia = item; pendingExtraMedia = extraMedia; toast('❌ ' + e.message); }
 }
 
 /* ---------- player ---------- */
@@ -542,17 +592,23 @@ function deleteSelectedVideoClip() {
   drawTimeline();
   seekProjectTime(Math.min(removedEntry.start, P.duration - 0.01), false);
 }
-async function insertVideoClip(item) {
+async function insertVideoClip(item, placement = 'playhead') {
   vid.pause();
   if (!P || item.size > 100e6) return toast('ফাইল ১০০MB-এর বেশি');
   if (item.duration <= 0 || projectDuration() + item.duration > 900) return toast('Project সর্বোচ্চ ১৫ মিনিট হতে পারবে');
   try {
     captureClipOwnership();
+    const activeClipId = P.clips[P.activeClipIndex]?.id;
     const { path } = await Media.open({ uri: item.uri, slot: 'video' });
-    const time = projectTime(), beforeDuration = P.duration, oldEdit = { start: P.edit.start, end: P.edit.end };
+    const beforeDuration = P.duration;
+    const selectedEntry = placement === 'afterSelected'
+      ? clipLayout().find((entry) => entry.clip.id === P.selectedClipId)
+      : null;
+    const time = placement === 'append' ? beforeDuration : selectedEntry?.end ?? projectTime();
+    const oldEdit = { start: P.edit.start, end: P.edit.end };
     const fullEdit = oldEdit.start <= 0.001 && oldEdit.end >= beforeDuration - 0.001;
-    let insertAt = P.clips.length;
-    const current = clipLayout().find((entry) => time >= entry.start && time < entry.end);
+    let insertAt = selectedEntry ? selectedEntry.index + 1 : P.clips.length;
+    const current = placement === 'playhead' ? clipLayout().find((entry) => time >= entry.start && time < entry.end) : null;
     if (current) {
       if (time > current.start + 0.25 && time < current.end - 0.25) {
         splitVideoClip(current.clip, time);
@@ -568,13 +624,24 @@ async function insertVideoClip(item) {
     if (!fullEdit && time <= oldEdit.start) { P.edit.start += item.duration; P.edit.end += item.duration; }
     else if (!fullEdit && time < oldEdit.end) P.edit.end += item.duration;
     P.selectedClipId = clip.id;
-    P.activeClipIndex = insertAt;
+    P.activeClipIndex = placement === 'playhead'
+      ? insertAt
+      : Math.max(0, P.clips.findIndex((entry) => entry.id === activeClipId));
     syncClipTimeline();
     P.hasAudio = P.clips.some((item) => item.hasAudio !== false);
     drawTimeline();
-    seekProjectTime(Math.min(time, beforeDuration), false);
-    toast('নতুন clip playhead-এ insert হয়েছে');
+    if (placement === 'playhead') seekProjectTime(Math.min(time, beforeDuration), false);
+    toast(placement === 'playhead' ? 'নতুন clip playhead-এ insert হয়েছে' : 'নতুন clip project-এ যোগ হয়েছে');
   } catch (error) { toast(`❌ Video clip যোগ হয়নি: ${error.message}`); }
+}
+async function insertVideoBatch(selection, firstPlacement = 'playhead', returnToEditor = true) {
+  const items = (Array.isArray(selection) ? selection : [selection]).filter(Boolean);
+  const project = P;
+  for (let index = 0; index < items.length; index++) {
+    if (P !== project) break;
+    await insertVideoClip(items[index], index === 0 ? firstPlacement : 'afterSelected');
+  }
+  if (returnToEditor && P === project && screen === 'picker') history.back();
 }
 function syncClipTimeline() {
   const wasAtDuration = P.edit.end >= P.duration - 0.01;
@@ -618,6 +685,12 @@ function fit() {
   stageW = w; stageH = w / r;
 }
 window.onresize = () => screen === 'editor' && fit();
+vid.onerror = () => {
+  const code = vid.error?.code || 0;
+  if (code === 1) return;
+  if (P?.loading) P.loading = false;
+  toast(`❌ Video পড়া যায়নি (MediaError ${code})। ফাইলটি আবার import করে চেষ্টা করুন।`);
+};
 vid.onloadedmetadata = async () => {
   if (!P) return;
   const clip = P.clips?.[P.activeClipIndex];
@@ -646,7 +719,7 @@ vid.onloadedmetadata = async () => {
     if (active) { active.frames = frames; active.hasAudio = hasAudio; }
     if (!P.thumb) P.thumb = frames[0];
     if (P.job === job) drawTimeline();
-  } catch {}
+  } catch (error) { dlog(`Video thumbnail extraction failed: ${error.message}`); }
   if (P?.job === job && P.templateAutoCaption) {
     P.templateAutoCaption = false;
     if (P.hasAudio) openCaptionSetup();
@@ -803,8 +876,8 @@ function drawTimeline() {
   })).filter((track) => !track.hidden);
   if (P.music) tracks.push({ label: 'Music', name: P.music.name || 'Audio track', start: P.edit.start, end: P.edit.end, audio: true, buffer: P.music.buffer, open: () => openPanel('music') });
   P.voices.forEach((voice, i) => tracks.push({
-    label: `Voice ${i + 1}`, name: `Voiceover · ${voice.buffer.duration.toFixed(1)}s`, start: voice.t,
-    end: Math.min(P.duration, voice.t + voice.buffer.duration), audio: true, buffer: voice.buffer, open: () => openPanel('voice'),
+    label: voice.name ? `Audio ${i + 1}` : `Voice ${i + 1}`, name: voice.name || `Voiceover · ${voice.buffer.duration.toFixed(1)}s`, start: voice.t,
+    end: Math.min(P.duration, voice.t + voiceSourceDuration(voice) * P.edit.speed), audio: true, buffer: voice.buffer, voice, open: () => openPanel('voice'),
   }));
   $('layers').replaceChildren(...tracks.map((track) => {
     const item = el('div', { className: 'layer-track' + (track.selected ? ' selected' : '') + (track.audio ? ' audio-track' : '') });
@@ -867,12 +940,41 @@ function drawTimeline() {
         layer.end = clamp(layer.end + amount, layer.start + 0.2, P.duration);
         place(); drawTimeline();
       };
+    } else if (track.voice) {
+      const voice = track.voice;
+      let pointerStart = 0, initialStart = 0, moved = false;
+      bar.onpointerdown = (event) => {
+        event.preventDefault(); event.stopPropagation(); vid.pause();
+        pointerStart = event.clientX; initialStart = voice.t; moved = false;
+        bar.setPointerCapture(event.pointerId);
+      };
+      bar.onpointermove = (event) => {
+        if (!bar.hasPointerCapture(event.pointerId)) return;
+        const delta = (event.clientX - pointerStart) / PPS;
+        if (Math.abs(event.clientX - pointerStart) > 2) moved = true;
+        if (!moved) return;
+        voice.t = clamp(initialStart + delta, 0, Math.max(0, P.duration - 0.1));
+        bar.style.left = `${voice.t * PPS}px`;
+        bar.style.width = `${Math.max(28, (Math.min(P.duration, voice.t + voiceSourceDuration(voice) * P.edit.speed) - voice.t) * PPS)}px`;
+      };
+      bar.onpointerup = bar.onpointercancel = (event) => {
+        if (bar.hasPointerCapture(event.pointerId)) bar.releasePointerCapture(event.pointerId);
+        if (moved) { drawTimeline(); openPanel('voice'); }
+        else track.open();
+      };
+      bar.onkeydown = (event) => {
+        if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
+        event.preventDefault();
+        const amount = (event.shiftKey ? 1 : 0.1) * (event.key === 'ArrowRight' ? 1 : -1);
+        voice.t = clamp(voice.t + amount, 0, Math.max(0, P.duration - 0.1));
+        drawTimeline();
+      };
     } else bar.onclick = track.open;
     item.append(bar);
     return item;
   }));
 }
-$('addVideoClip').onclick = () => { vid.pause(); openPicker('video', insertVideoClip); };
+$('addVideoClip').onclick = () => { vid.pause(); openPicker('video', (items) => insertVideoBatch(items), true); };
 $('deleteVideoClip').onclick = deleteSelectedVideoClip;
 $('timelineZoom').oninput = (event) => {
   const anchor = projectTime();
@@ -1001,6 +1103,24 @@ function transition(t) {
   return { color, alpha, zoom };
 }
 
+const minimumVoiceSegment = (voice) => Math.min(0.1, voice.buffer.duration);
+const voiceSourceStart = (voice) => clamp(
+  Number(voice.trimStart) || 0,
+  0,
+  Math.max(0, voice.buffer.duration - minimumVoiceSegment(voice)),
+);
+const voiceSourceEnd = (voice) => clamp(
+  Number.isFinite(voice.trimEnd) ? voice.trimEnd : voice.buffer.duration,
+  voiceSourceStart(voice) + minimumVoiceSegment(voice),
+  voice.buffer.duration,
+);
+const voiceSourceDuration = (voice) => Math.max(0, voiceSourceEnd(voice) - voiceSourceStart(voice));
+const clampVoiceFades = (voice) => {
+  const max = voiceSourceDuration(voice) / 2;
+  voice.fadeIn = clamp(Number(voice.fadeIn) || 0, 0, max);
+  voice.fadeOut = clamp(Number(voice.fadeOut) || 0, 0, max);
+};
+
 let syncing = false;
 function syncAudio(t) {
   const music = $('music'), playing = !vid.paused;
@@ -1012,9 +1132,17 @@ function syncAudio(t) {
     music.volume = Math.min(1, P.music.volume * (talking ? 0.3 : 1));
   } else if (!music.paused) music.pause();
   for (const voice of P.voices) {
-    const pos = (t - voice.t) / P.edit.speed;
-    const on = playing && !recorder && pos >= 0 && pos < voice.buffer.duration;
-    if (on && voice.audio.paused) { voice.audio.currentTime = pos; voice.audio.volume = Math.min(1, voice.volume); voice.audio.play().catch(() => {}); }
+    const start = voiceSourceStart(voice), end = voiceSourceEnd(voice);
+    const pos = start + (t - voice.t) / P.edit.speed;
+    const on = playing && !recorder && !voice.muted && pos >= start && pos < end;
+    const fadeIn = clamp(voice.fadeIn || 0, 0, (end - start) / 2);
+    const fadeOut = clamp(voice.fadeOut || 0, 0, (end - start) / 2);
+    const inLevel = fadeIn ? clamp((pos - start) / fadeIn, 0, 1) : 1;
+    const outLevel = fadeOut ? clamp((end - pos) / fadeOut, 0, 1) : 1;
+    if (on) voice.audio.volume = clamp(voice.volume * inLevel * outLevel, 0, 1);
+    if (on && (voice.audio.paused || Math.abs(voice.audio.currentTime - pos) > 0.35)) {
+      voice.audio.currentTime = pos; voice.audio.play().catch(() => {});
+    }
     if (!on && !voice.audio.paused) voice.audio.pause();
   }
 }
@@ -1189,6 +1317,20 @@ const chips = (options, current, pick) => el('div', { className: 'chips' }, ...O
   el('button', { textContent: label, className: String(v) === String(current) ? 'on' : '', onclick: () => { pick(v); applyLook(); openPanel(panel); } })));
 const slider = (label, value, min, max, step, onInput) => el('label', { className: 'row' }, el('span', { textContent: label }),
   el('input', { type: 'range', min, max, step, value, oninput: (e) => { onInput(+e.target.value); applyLook(); } }));
+const updateVoiceFadeControls = (voice) => {
+  if (panel !== 'voice') return;
+  const index = P.voices.indexOf(voice), edit = $('panelBody').querySelectorAll('.audio-edit')[index];
+  if (!edit) return;
+  const max = voiceSourceDuration(voice) / 2;
+  for (const label of edit.querySelectorAll('label.row')) {
+    const key = label.firstElementChild.textContent === 'Fade in' ? 'fadeIn'
+      : label.firstElementChild.textContent === 'Fade out' ? 'fadeOut' : null;
+    if (!key) continue;
+    const input = label.querySelector('input');
+    input.max = max;
+    input.value = voice[key];
+  }
+};
 
 const TOOLS = {
   ai: ['AI Caption', 'ai'], text: ['লেখা', 'text'], style: ['Template', 'style'], anim: ['Animation', 'play'], font: ['Font', 'font'],
@@ -1317,6 +1459,10 @@ const PANELS = {
   json: () => designPanel(),
   text: () => [
     ghost('+ এই সময়ে caption যোগ', addLine),
+    ghost('SRT / VTT import', () => $('subtitleInput').click()),
+    el('div', { className: 'btnrow' },
+      ghost('SRT export', () => exportSubtitles('srt')),
+      ghost('VTT export', () => exportSubtitles('vtt'))),
     slider('লাইনে শব্দ', style.per, 1, 8, 1, (v) => { style.per = v; regroup(); }),
     ...P.lines.map((l, i) => el('div', { className: 'line' }, el('small', { textContent: clock(l[0].s) }),
       el('input', { type: 'text', value: l.map((w) => w.w).join(' '), onfocus: () => seekProjectTime(l[0].s + 0.01, false), onchange: (e) => { retext(i, e.target.value); openPanel('text'); } }))),
@@ -1380,7 +1526,7 @@ const PANELS = {
   sticker: () => [
     el('div', { className: 'chips' }, ...STICKERS.map((s) => el('button', { className: 'emoji', textContent: s, onclick: () => { addLayer({ type: 'emoji', text: s, size: 16, y: 0.18 }); redo(); } }))),
     el('div', { className: 'chips' }, ...Object.entries(BADGES).map(([k, [label]]) => el('button', { textContent: label, onclick: () => { addLayer({ type: 'badge', text: k, size: 7, y: 0.45 }); redo(); } }))),
-    ghost('+ ছবি / logo', () => openPicker('image', pickImage)),
+    ghost('+ ছবি / logo', () => openPicker('image', pickImageBatch, true)),
     ...layerControls(['emoji', 'badge', 'image']),
   ],
   music: () => [
@@ -1394,10 +1540,30 @@ const PANELS = {
   ],
   voice: () => [
     ghost(recorder ? '■ রেকর্ড বন্ধ করুন' : '● এই জায়গা থেকে রেকর্ড করুন', () => (recorder ? stopRecording() : startRecording())),
-    ...P.voices.map((v, i) => el('div', { className: 'row' }, el('span', { textContent: `${clock(v.t)} (${v.buffer.duration.toFixed(1)}s)` }),
-      el('input', { type: 'range', min: 0, max: 2, step: 0.1, value: v.volume, oninput: (e) => (v.volume = +e.target.value) }),
-      el('button', { className: 'mini', textContent: '✕', onclick: () => { v.audio.pause(); P.voices.splice(i, 1); drawTimeline(); redo(); } }))),
-    dim('রেকর্ডের সময় ভিডিওর আওয়াজ বন্ধ থাকবে।'),
+    ghost('+ Audio track import', () => $('audioTrackInput').click()),
+    ...P.voices.map((v, i) => {
+      const sourceStart = voiceSourceStart(v), sourceEnd = voiceSourceEnd(v), minLength = minimumVoiceSegment(v);
+      return el('div', { className: 'audio-edit' },
+        el('div', { className: 'row' }, el('span', { className: 'wide', textContent: `${v.name || 'Voiceover'} · ${clock(v.t)} (${voiceSourceDuration(v).toFixed(1)}s)` }),
+          el('input', { type: 'range', min: 0, max: 2, step: 0.1, value: v.volume, oninput: (e) => (v.volume = +e.target.value) }),
+          el('button', { className: 'mini', textContent: v.muted ? '🔇' : '🔊', title: v.muted ? 'Unmute audio track' : 'Mute audio track', onclick: () => { v.muted = !v.muted; drawTimeline(); openPanel('voice'); } }),
+          el('button', { className: 'mini', textContent: '⧉', title: 'Duplicate audio track', onclick: () => duplicateAudioTrack(i) }),
+          el('button', { className: 'mini', textContent: '✕', onclick: () => { v.audio.pause(); P.voices.splice(i, 1); drawTimeline(); redo(); } })),
+        el('div', { className: 'row' }, el('span', { textContent: 'Track order' }),
+          el('button', { className: 'mini', textContent: '↑', title: 'Move audio track up', disabled: i === 0, onclick: () => moveAudioTrack(i, -1) }),
+          el('button', { className: 'mini', textContent: '↓', title: 'Move audio track down', disabled: i === P.voices.length - 1, onclick: () => moveAudioTrack(i, 1) })),
+        slider('Trim start', sourceStart, 0, Math.max(0, sourceEnd - minLength), 0.1, (value) => {
+          v.trimStart = Math.min(value, Math.max(0, voiceSourceEnd(v) - minLength)); clampVoiceFades(v); updateVoiceFadeControls(v); drawTimeline();
+        }),
+        slider('Trim end', sourceEnd, Math.min(v.buffer.duration, sourceStart + minLength), v.buffer.duration, minLength, (value) => {
+          v.trimEnd = Math.min(v.buffer.duration, Math.max(value, voiceSourceStart(v) + minLength)); clampVoiceFades(v); updateVoiceFadeControls(v); drawTimeline();
+        }),
+        slider('Fade in', v.fadeIn || 0, 0, voiceSourceDuration(v) / 2, 0.05, (value) => (v.fadeIn = clamp(value, 0, voiceSourceDuration(v) / 2))),
+        slider('Fade out', v.fadeOut || 0, 0, voiceSourceDuration(v) / 2, 0.05, (value) => (v.fadeOut = clamp(value, 0, voiceSourceDuration(v) / 2))),
+        ghost('Split at playhead', () => splitAudioTrack(i)),
+      );
+    }),
+    dim('Drag audio clips on the timeline to move them; reorder or mute tracks, then use trim/fade controls or split at the playhead. Tracks mix independently.'),
   ],
   filter: () => [
     chips(Object.fromEntries(Object.entries(FILTERS).map(([k, v]) => [k, v[0]])), P.edit.filter, (v) => (v === 'enhance' ? enhanceNow() : (P.edit.filter = v))),
@@ -1421,8 +1587,66 @@ const PANELS = {
     chips({ 0.5: '0.5x', 0.75: '0.75x', 1: '1x', 1.25: '1.25x', 1.5: '1.5x', 2: '2x' }, P.edit.speed, (v) => (P.edit.speed = +v)),
     slider('আওয়াজ', P.edit.volume, 0, 2, 0.1, (v) => (P.edit.volume = v)),
   ],
-  crop: () => [chips({ original: 'Original', '9:16': '9:16 Reels', '1:1': '1:1', '4:5': '4:5', '16:9': '16:9' }, P.edit.ratio, (v) => { P.edit.ratio = v; $('ratioLabel').textContent = v === 'original' ? 'Original' : v; fit(); })],
+  crop: () => [chips({ original: 'Original', '9:16': '9:16', '3:4': '3:4', '4:5': '4:5', '1:1': '1:1', '4:3': '4:3', '16:9': '16:9', '2.35:1': '2.35:1' }, P.edit.ratio, (v) => { P.edit.ratio = v; $('ratioLabel').textContent = v === 'original' ? 'Original' : v; fit(); })],
 };
+
+async function importSubtitles(file) {
+  if (!P || file.size > 5e6) return toast('Subtitle file ৫MB-এর ছোট হতে হবে');
+  try {
+    const cues = CsmSubtitles.parse(await file.text());
+    if (cues.some((cue) => cue.end > P.duration)) throw new Error('Subtitle-এর সময় project duration-এর বাইরে');
+    if (P.lines.length && !confirm('আগের caption মুছে subtitle import করবেন?')) return;
+    P.lines = cues.map((cue) => {
+      const words = cue.text.split(/\s+/).filter(Boolean), duration = cue.end - cue.start;
+      return words.map((w, index) => ({
+        w,
+        s: cue.start + duration * index / words.length,
+        e: cue.start + duration * (index + 1) / words.length,
+      }));
+    });
+    P.sel = -1;
+    captureClipOwnership();
+    drawTimeline();
+    openPanel('text');
+    save(true);
+    toast(`${cues.length}টি subtitle import হয়েছে`);
+  } catch (error) { toast(`❌ Subtitle import হয়নি: ${error.message}`); }
+}
+
+async function exportSubtitles(format) {
+  try {
+    const cues = P.lines.map((line) => ({
+      start: line[0].s,
+      end: line[line.length - 1].e,
+      text: line.map((word) => word.w).join(' '),
+    }));
+    const text = CsmSubtitles.serialize(cues, format);
+    const name = `${(P.name || 'CSM_Caption').replace(/\.[^.]+$/, '').replace(/[^\p{L}\p{N}_-]+/gu, '_')}.${format}`;
+    if (Media?.saveText) {
+      try {
+        await Media.saveText({ name, text, mimeType: format === 'vtt' ? 'text/vtt' : 'application/x-subrip' });
+        toast(`${format.toUpperCase()} Downloads/CSMCaption-এ সেভ হয়েছে`);
+        return;
+      } catch (error) {
+        if (!String(error.message).includes('unsupported')) throw error;
+      }
+    }
+    const url = URL.createObjectURL(new Blob([text], { type: format === 'vtt' ? 'text/vtt;charset=utf-8' : 'application/x-subrip;charset=utf-8' }));
+    const link = el('a', { href: url, download: name });
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toast(`${format.toUpperCase()} export হয়েছে`);
+  } catch (error) { toast(`❌ Subtitle export হয়নি: ${error.message}`); }
+}
+
+$('subtitleInput').onchange = async () => {
+  const file = $('subtitleInput').files[0];
+  $('subtitleInput').value = '';
+  if (file) await importSubtitles(file);
+};
+
 let panel = '';
 function openPanel(name) {
   const keep = panel === name ? $('panelBody').scrollTop : 0;
@@ -1664,7 +1888,7 @@ $('fontInput').onchange = async () => {
     toast(`❌ Font local preview চলছে, কিন্তু cloud save হয়নি: ${error.message}`);
   }
 };
-async function pickImage(it) {
+async function pickImage(it, returnToEditor = true) {
   try {
     const { path } = await Media.open({ uri: it.uri, slot: 'logo' });
     const src = new Image();
@@ -1677,8 +1901,53 @@ async function pickImage(it) {
     img.src = c.toDataURL();
     await img.decode();
     addLayer({ type: 'image', img, size: 24, x: 0.82, y: 0.12, start: P.edit.start });
-    history.back(); setTimeout(() => openPanel('sticker'), 80);
+    if (returnToEditor) { history.back(); setTimeout(() => openPanel('sticker'), 80); }
+    return true;
   } catch (e) { toast('❌ ' + e.message); }
+}
+async function pickImageBatch(selection) {
+  const items = (Array.isArray(selection) ? selection : [selection]).filter(Boolean);
+  for (const item of items) await pickImage(item, false);
+  if (screen === 'picker') history.back();
+  setTimeout(() => screen === 'editor' && openPanel('sticker'), 80);
+}
+function splitAudioTrack(index) {
+  const voice = P.voices[index];
+  if (!voice) return;
+  vid.pause();
+  const time = projectTime(), start = voiceSourceStart(voice), end = voiceSourceEnd(voice);
+  const sourceTime = start + (time - voice.t) / P.edit.speed;
+  if (sourceTime <= start + 0.05 || sourceTime >= end - 0.05) return toast('Audio clip-এর ভেতরে playhead রেখে split করুন');
+  const rightFadeOut = voice.fadeOut || 0;
+  voice.trimEnd = sourceTime;
+  voice.fadeOut = 0;
+  P.voices.splice(index + 1, 0, {
+    ...voice, t: time, trimStart: sourceTime, trimEnd: end, fadeIn: 0, fadeOut: rightFadeOut,
+    audio: new Audio(URL.createObjectURL(voice.blob)),
+  });
+  clampVoiceFades(voice);
+  clampVoiceFades(P.voices[index + 1]);
+  drawTimeline();
+  openPanel('voice');
+}
+function duplicateAudioTrack(index) {
+  const voice = P.voices[index];
+  if (!voice) return;
+  const length = voiceSourceDuration(voice) * P.edit.speed, at = voice.t + length;
+  if (at + length > P.duration + 0.001) return toast('Duplicate করার মতো ফাঁকা timeline নেই');
+  P.voices.splice(index + 1, 0, {
+    ...voice, t: at, name: voice.name ? `${voice.name} copy`.slice(0, 48) : '',
+    audio: new Audio(URL.createObjectURL(voice.blob)),
+  });
+  drawTimeline();
+  openPanel('voice');
+}
+function moveAudioTrack(index, delta) {
+  const target = index + delta;
+  if (target < 0 || target >= P.voices.length) return;
+  [P.voices[index], P.voices[target]] = [P.voices[target], P.voices[index]];
+  drawTimeline();
+  openPanel('voice');
 }
 $('musicInput').onchange = async () => {
   const file = $('musicInput').files[0];
@@ -1692,6 +1961,31 @@ $('musicInput').onchange = async () => {
     drawTimeline();
     openPanel('music');
   } catch { toast('গানটা পড়া যায়নি'); }
+};
+$('audioTrackInput').onchange = async () => {
+  const files = [...$('audioTrackInput').files];
+  $('audioTrackInput').value = '';
+  if (!files.length) return;
+  const project = P, at = Math.max(projectTime(), P.edit.start);
+  let added = 0, failures = 0;
+  for (const file of files) {
+    if (project !== P) break;
+    if (file.size > 12e6) { failures++; toast(`${file.name}: অডিও ফাইল ১২MB-এর বেশি`); continue; }
+    try {
+      const buffer = await decodeAudio(await file.arrayBuffer());
+      if (project !== P) break;
+      project.voices.push({ blob: file, buffer, t: at, volume: 1, trimStart: 0, trimEnd: buffer.duration, fadeIn: 0, fadeOut: 0, name: file.name.slice(0, 40), audio: new Audio(URL.createObjectURL(file)) });
+      added++;
+    } catch (error) {
+      failures++;
+      toast(`${file.name}: অডিও পড়া যায়নি${error?.message ? ` · ${error.message}` : ''}`);
+    }
+  }
+  if (project !== P) return;
+  drawTimeline();
+  openPanel('voice');
+  if (added) toast(`${added}টি audio track project-এ যোগ হয়েছে`);
+  if (failures && !added) toast('কোনো audio track যোগ হয়নি');
 };
 
 let recorder = null, recording = false;
@@ -1712,7 +2006,7 @@ async function startRecording() {
       try {
         const blob = new Blob(chunks, { type: chunks[0]?.type });
         const buffer = await decodeAudio(await blob.arrayBuffer());
-        project.voices.push({ blob, t, buffer, volume: 1, audio: new Audio(URL.createObjectURL(blob)) });
+        project.voices.push({ blob, t, buffer, volume: 1, trimStart: 0, trimEnd: buffer.duration, fadeIn: 0, fadeOut: 0, audio: new Audio(URL.createObjectURL(blob)) });
       } catch { toast('রেকর্ডটা পড়া যায়নি'); }
       if (project === P) { drawTimeline(); if (panel === 'voice') openPanel('voice'); }
     };
@@ -1722,7 +2016,7 @@ async function startRecording() {
 function stopRecording() { if (recorder?.state === 'recording') recorder.stop(); }
 
 /* ---------- export: canvas-এ আঁকা overlay + Media3 ---------- */
-const RATIOS = { '9:16': 9 / 16, '1:1': 1, '4:5': 4 / 5, '16:9': 16 / 9 };
+const RATIOS = { '9:16': 9 / 16, '3:4': 3 / 4, '4:5': 4 / 5, '1:1': 1, '4:3': 4 / 3, '16:9': 16 / 9, '2.35:1': 2.35 };
 function targetSize(iw, ih, ratioKey, res) {
   let w = iw || 720, h = ih || 1280;
   if (RATIOS[ratioKey]) { const r = RATIOS[ratioKey]; w = Math.min(iw, ih * r); h = Math.min(ih, iw / r); }
@@ -1825,8 +2119,13 @@ function trackForClip(track, clipStart, clipEnd, editStart) {
 async function buildAudio(me, dir, start, end, check) {
   const { speed, volume } = P.edit;
   const length = (end - start) / speed;
-  const voices = P.voices.map((v) => ({ buffer: v.buffer, at: (v.t - start) / speed, volume: v.volume }))
-    .filter((v) => v.at + v.buffer.duration > 0 && v.at < length);
+  const voices = P.voices.map((v) => ({
+    buffer: v.buffer, at: (v.t - start) / speed, volume: v.muted ? 0 : v.volume,
+    muted: !!v.muted,
+    offset: voiceSourceStart(v), duration: voiceSourceDuration(v),
+    fadeIn: clamp(v.fadeIn || 0, 0, voiceSourceDuration(v) / 2),
+    fadeOut: clamp(v.fadeOut || 0, 0, voiceSourceDuration(v) / 2),
+  })).filter((v) => v.at + v.duration > 0 && v.at < length);
   if (!P.music && !voices.length) return '';
   progress('Audio মেশানো হচ্ছে', null);
   const original = { segments: [] };
@@ -1849,7 +2148,10 @@ async function buildAudio(me, dir, start, end, check) {
     }
   }
   if (!original.segments.length) original.segments = null;
-  const talk = [...P.lines.map((l) => [(l[0].s - start) / speed, (l[l.length - 1].e - start) / speed]), ...voices.map((v) => [v.at, v.at + v.buffer.duration])];
+  const talk = [
+    ...P.lines.map((l) => [(l[0].s - start) / speed, (l[l.length - 1].e - start) / speed]),
+    ...voices.filter((v) => !v.muted).map((v) => [v.at, v.at + v.duration]),
+  ];
   const mixed = check(await mixAudio({ length, original: original.segments ? original : null, voices, music: P.music && { ...P.music, talk } }));
   let out = '', append = false;
   for (const chunk of wavChunks(mixed)) {
@@ -1859,7 +2161,14 @@ async function buildAudio(me, dir, start, end, check) {
   return out;
 }
 
-$('export').onclick = () => { $('exportSetup').hidden = false; };
+const exportBaseName = (value) => (value || '')
+  .trim().replace(/\.mp4$/i, '').replace(/[\/\\:*?"<>|]/g, '_')
+  .replace(/\s+/g, '_').replace(/\.\.+/g, '_').replace(/^\.+/, '').slice(0, 64)
+  || `CSM_Caption_${Date.now()}`;
+$('export').onclick = () => {
+  $('exportFilename').value = store.get('exportFilename') || P?.name?.replace(/\.mp4$/i, '') || 'CSM_Caption';
+  $('exportSetup').hidden = false;
+};
 $('exportClose').onclick = () => { $('exportSetup').hidden = true; };
 $('exportSetup').addEventListener('click', (e) => { if (e.target === $('exportSetup')) $('exportSetup').hidden = true; });
 $('exportStart').onclick = () => {
@@ -1926,7 +2235,9 @@ $('save').onclick = async () => {
   progress('সেভ হচ্ছে', 0);
   const sub = await Media.addListener('progress', (e) => progress('সেভ হচ্ছে', e.percent));
   try {
-    await Media.save({ url: P.url, name: `CSM_Caption_${Date.now()}.mp4` });
+    const base = exportBaseName($('exportFilename').value || P.name);
+    store.set('exportFilename', base);
+    await Media.save({ url: P.url, name: `${base}.mp4` });
     toast('Gallery > Movies/CSMCaption-এ সেভ হয়েছে ✅');
   } catch (e) { toast('❌ ' + e.message); $('save').disabled = false; }
   sub.remove(); $('progress').hidden = true; $('cancel').hidden = false;

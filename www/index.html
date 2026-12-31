@@ -75,7 +75,11 @@
 
 <div id="picker" class="screen" hidden>
   <header><button class="icon" data-back></button><div class="header-title"><small>CHOOSE MEDIA</small><b id="pickTitle">ভিডিও বাছুন</b></div></header>
-  <div id="pickerTools"><input id="mediaSearch" type="search" placeholder="ভিডিও খুঁজুন…" aria-label="Search media"><select id="mediaSort" aria-label="Sort media"><option value="recent">সাম্প্রতিক</option><option value="oldest">পুরোনো</option><option value="largest">বড় file</option><option value="smallest">ছোট file</option></select></div>
+  <div id="pickerTools">
+    <input id="mediaSearch" type="search" placeholder="ভিডিও খুঁজুন…" aria-label="Search media">
+    <select id="mediaSort" aria-label="Sort media"><option value="recent">সাম্প্রতিক</option><option value="oldest">পুরোনো</option><option value="largest">বড় file</option><option value="smallest">ছোট file</option></select>
+    <div id="multiActions" hidden><button id="multiPickToggle" class="ghost small" type="button">একাধিক বাছুন</button><button id="pickSelected" class="primary small" type="button" disabled>নির্বাচিত যোগ করুন</button></div>
+  </div>
   <div id="grid"></div>
   <p id="pickMsg" class="dim center"></p>
   <button id="more" class="ghost" hidden>আরও দেখুন</button>
@@ -172,6 +176,7 @@
     <p class="dim">আপনার video-এর quality ও frame rate বেছে নিন।</p>
     <div id="exportResolution" class="export-option"><span>Resolution</span></div>
     <div id="exportFps" class="export-option"><span>Frame rate</span></div>
+    <label class="export-option export-filename"><span>File name</span><input id="exportFilename" type="text" maxlength="64" autocomplete="off" spellcheck="false"></label>
     <p class="export-hint">High quality-তে export করতে সময় ও storage বেশি লাগতে পারে।</p>
     <button id="exportStart" class="primary">Export video <span aria-hidden="true">→</span></button>
   </div>
@@ -185,8 +190,10 @@
 
 <div id="toast" hidden></div>
 <input id="fontInput" type="file" accept=".ttf,.otf,font/ttf,font/otf" hidden>
+<input id="subtitleInput" type="file" accept=".srt,.vtt,application/x-subrip,text/vtt" hidden>
 <script src="config.js"></script>
 <input id="musicInput" type="file" accept="audio/*" hidden>
+<input id="audioTrackInput" type="file" accept="audio/*" multiple hidden>
 <audio id="music" loop></audio>
 <script src="captions.js"></script>
 <script src="design.js"></script>
@@ -194,6 +201,7 @@
 <script src="templates.js"></script>
 <script src="media.js"></script>
 <script src="watermark.js"></script>
+<script src="subtitles.js"></script>
 <script src="app.js"></script>
 <script src="ui.js"></script>
 <script src="draft.js"></script>
