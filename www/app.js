@@ -1231,7 +1231,8 @@ const BADGES = { subscribe: ['SUBSCRIBE', '#ef4444'], follow: ['+ FOLLOW', '#7c3
 
 const LAYER_KEYFRAME_FIELDS = ['x', 'y', 'size', 'rotation', 'opacity'];
 const layerKeyframeValues = (layer) => Object.fromEntries(LAYER_KEYFRAME_FIELDS.map((key) => [key, layer[key] ?? (key === 'opacity' ? 100 : key === 'size' ? 9 : 0)]));
-function layerAt(layer, time) {
+const layerAt = (layer, time) => applyMotion(keyedLayer(layer, time), time);
+function keyedLayer(layer, time) {
   const keys = (layer.keyframes || []).filter((key) => Number.isFinite(key.t)).sort((a, b) => a.t - b.t);
   if (!keys.length) return layer;
   const localTime = time - layer.start;
@@ -1262,7 +1263,7 @@ function upsertLayerKeyframe(layer, time = projectTime()) {
   const localTime = time - layer.start;
   const existing = layer.keyframes.find((key) => Math.abs(key.t - localTime) < 0.04);
   if (existing) return existing;
-  const keyframe = { t: localTime, easing: layer.keyframeEasing || 'linear', ...layerKeyframeValues(layerAt(layer, time)) };
+  const keyframe = { t: localTime, easing: layer.keyframeEasing || 'linear', ...layerKeyframeValues(keyedLayer(layer, time)) };
   layer.keyframes.push(keyframe);
   layer.keyframes.sort((a, b) => a.t - b.t);
   return keyframe;
@@ -1584,7 +1585,7 @@ function splitAtPlayhead() {
   if (layer && time > layer.start + 0.2 && time < layer.end - 0.2) {
     const second = { ...layer, start: time };
     if (layer.keyframes?.length) {
-      const values = layerKeyframeValues(layerAt(layer, time));
+      const values = layerKeyframeValues(keyedLayer(layer, time));
       const localTime = time - layer.start;
       const easing = layer.keyframes.filter((key) => key.t <= localTime).at(-1)?.easing || 'linear';
       const boundary = { t: localTime, easing, ...values };
@@ -1639,7 +1640,7 @@ const TOOLS = {
   ai: ['AI Caption', 'ai'], text: ['লেখা', 'text'], style: ['Template', 'style'], anim: ['Animation', 'play'], font: ['Font', 'font'],
   title: ['Text', 'title'], sticker: ['Sticker', 'sticker'], music: ['Music', 'music'], voice: ['Voice', 'mic'],
   filter: ['Filter', 'filter'], adjust: ['Adjust', 'adjust'], trans: ['Transition', 'trans'],
-  json: ['JSON Design', 'text'], trim: ['Trim', 'trim'], transform: ['Clip transform', 'crop'], speed: ['Speed/Sound', 'speed'], crop: ['Ratio', 'crop'],
+  motion: ['AI Motion', 'play'], json: ['JSON Design', 'text'], trim: ['Trim', 'trim'], transform: ['Clip transform', 'crop'], speed: ['Speed/Sound', 'speed'], crop: ['Ratio', 'crop'],
 };
 const dim = (textContent) => el('p', { className: 'dim', textContent });
 const ghost = (textContent, onclick) => el('button', { className: 'ghost', textContent, onclick });
@@ -1694,7 +1695,7 @@ function layerControls(types) {
   const list = P.layers.map((l, i) => [l, i]).filter(([l]) => types.includes(l.type));
   if (!list.length) return [];
   if (!types.includes(P.layers[P.pick]?.type)) P.pick = list[list.length - 1][1];
-  const l = P.layers[P.pick], current = layerAt(l, projectTime()), name = (x) => (x.type === 'image' ? 'ছবি' : x.type === 'badge' ? BADGES[x.text][0] : (x.text || '').split('\n')[0].slice(0, 12) || '…');
+  const l = P.layers[P.pick], current = keyedLayer(l, projectTime()), name = (x) => (x.type === 'image' ? 'ছবি' : x.type === 'badge' ? BADGES[x.text][0] : (x.text || '').split('\n')[0].slice(0, 12) || '…');
   const moveLayer = (to) => { const from = P.pick; if (to < 0 || to >= P.layers.length || to === from) return; const [item] = P.layers.splice(from, 1); P.layers.splice(to, 0, item); P.pick = to; drawTimeline(); redo(); };
   return [
     ghost(multiSelectMode ? '✓ একাধিক নির্বাচন বন্ধ করুন' : '☐ একাধিক নির্বাচন করুন', () => { multiSelectMode = !multiSelectMode; multiSelected.clear(); redo(); }),
@@ -1726,6 +1727,7 @@ function layerControls(types) {
       slider('অক্ষরের gap', l.letterSpacing || 0, 0, 0.5, 0.02, (v) => (l.letterSpacing = v)),
       slider('লাইনের gap', l.lineGap || 1.3, 0.9, 2.5, 0.05, (v) => (l.lineGap = v)),
     ] : []),
+    ghost(l.motion ? `✨ AI Motion · ${l.motion.name}` : '✨ AI Motion দিন', () => openPanel('motion')),
     slider('সাইজ', current.size, 4, l.type === 'image' ? 90 : 30, 0.5, (v) => setLayerProperty(l, 'size', v)),
     slider('স্বচ্ছতা (Opacity)', current.opacity ?? 100, 0, 100, 5, (v) => setLayerProperty(l, 'opacity', v)),
     slider('Horizontal position', current.x, 0.05, 0.95, 0.01, (v) => setLayerProperty(l, 'x', v)),
@@ -1775,6 +1777,7 @@ async function enhanceNow() {
 
 const PANELS = {
   json: () => designPanel(),
+  motion: () => motionPanel(),
   text: () => [
     ghost('+ এই সময়ে caption যোগ', addLine),
     ghost('SRT / VTT import', () => $('subtitleInput').click()),
@@ -2464,9 +2467,16 @@ async function layerCues(dir, width, height, start, end, check) {
   const points = [start, end, ...P.layers.flatMap((layer) => [
     layer.start, layer.end, ...(layer.keyframes || []).map((key) => layer.start + key.t),
   ]).filter((time) => time > start && time < end)];
-  if (P.layers.some((layer) => layer.keyframes?.length > 1)) {
-    const fps = Math.min(12, 6000 / Math.max(0.1, end - start));
-    for (let time = start + 1 / fps; time < end; time += 1 / fps) points.push(time);
+  // শুধু যেটুকু সময় কিছু নড়ে সেটুকুতে frame বানানো হয়
+  const fps = Math.min(30, +$('fps').value || 30, 6000 / Math.max(0.1, end - start));
+  const moving = P.layers.flatMap((layer) => [
+    ...(layer.keyframes?.length > 1 ? [[layer.start, layer.end]] : []), ...(layer.motion ? [motionWindow(layer)] : []),
+  ]);
+  for (const [from, to] of moving) {
+    for (let i = Math.max(0, Math.ceil((start - from) * fps)); from + i / fps <= Math.min(to, end); i++) {
+      const time = from + i / fps;
+      if (time > start && time < end) points.push(time);
+    }
   }
   points.splice(0, points.length, ...[...new Set(points)].sort((a, b) => a - b));
   const cues = [];
