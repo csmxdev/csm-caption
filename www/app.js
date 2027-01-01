@@ -110,7 +110,7 @@ try { Object.assign(style, JSON.parse(store.get('style2') || '{}')); } catch {}
 if (style.font === 'CsmCustom') style.font = 'auto';
 
 /* ---------- navigation ---------- */
-const SCREENS = ['lock', 'home', 'settings', 'picker', 'editor', 'done'];
+const SCREENS = ['lock', 'lockLog', 'home', 'settings', 'picker', 'editor', 'done'];
 let screen = 'lock';
 function show(name, push = true) {
   if (push && name !== screen) history.pushState({ name }, '');
@@ -338,21 +338,37 @@ async function transcribeChunk(blob, lang, choice) {
 
 /* ---------- lock ও settings ---------- */
 function signOut() { setSession(null); show('lock'); }
+function timeout(ms, label) {
+  return new Promise((_, reject) => setTimeout(() => reject(new Error(`${label}: ${ms / 1000}s-এ কোনো উত্তর আসেনি`)), ms));
+}
 $('unlock').onclick = async () => {
-  $('unlock').disabled = true; $('lockMsg').textContent = '';
+  $('unlock').disabled = true; $('lockMsg').textContent = ''; $('lockLogLink').hidden = true;
+  dlog('Google sign-in চাপা হয়েছে');
   try {
-    const { idToken } = await GoogleAuth.signIn({ clientId: window.GOOGLE_CLIENT_ID });
+    if (!GoogleAuth || !GoogleAuth.signIn) throw new Error('GoogleAuth plugin পাওয়া যায়নি (native build সমস্যা)');
+    if (!window.GOOGLE_CLIENT_ID) throw new Error('GOOGLE_CLIENT_ID নেই — config.js ঠিকমতো load হয়নি');
+    dlog('CredentialManager-কে account picker চাওয়া হচ্ছে');
+    const { idToken } = await Promise.race([
+      GoogleAuth.signIn({ clientId: window.GOOGLE_CLIENT_ID }),
+      timeout(20000, 'Account picker'),
+    ]);
+    dlog('Google থেকে idToken পাওয়া গেছে, Firebase-এ পাঠানো হচ্ছে');
     const d = await firebase('https://identitytoolkit.googleapis.com/v1/accounts:signInWithIdp', 'application/json',
       JSON.stringify({ postBody: `id_token=${idToken}&providerId=google.com`, requestUri: 'http://localhost', returnSecureToken: true }));
     setSession({ email: d.email, token: d.idToken, refresh: d.refreshToken, exp: Date.now() + (d.expiresIn - 60) * 1000 });
+    dlog(`Sign-in সফল · ${d.email}`);
     show('home');
     await refreshProfile();
   } catch (e) {
-    if (session) toast(`❌ ${e.message}`);
-    else $('lockMsg').textContent = e.message === 'Failed to fetch' ? 'ইন্টারনেট দেখুন' : e.message;
+    const msg = e?.message === 'Failed to fetch' ? 'ইন্টারনেট দেখুন' : (e?.message || String(e));
+    dlog(`❌ Sign-in ব্যর্থ: ${msg}`);
+    if (session) toast(`❌ ${msg}`);
+    else { $('lockMsg').textContent = msg; $('lockLogLink').hidden = false; }
   }
   $('unlock').disabled = false;
 };
+$('lockLogLink').onclick = () => { show('lockLog'); $('lockLogBox').textContent = (typeof logs !== 'undefined' ? logs : []).slice().reverse().join('\n') || 'কোনো log নেই।'; };
+$('lockLogBack').onclick = () => show('lock');
 $('openSettings').onclick = () => show('settings');
 $('logout').onclick = signOut;
 

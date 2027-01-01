@@ -27,8 +27,14 @@
   <p class="dim">আপনার গল্প, আপনার style—video edit করুন সহজে।</p>
   <button id="unlock" class="primary"><span>Google দিয়ে চালিয়ে যান</span><span aria-hidden="true">→</span></button>
   <p id="lockMsg" class="err"></p>
+  <button id="lockLogLink" class="ghost" type="button" hidden>কেন হচ্ছে না দেখুন (log)</button>
   <p class="dim privacy-note">আপনার video ফোনেই থাকে; শুধু caption-এর audio অংশ server-এ যায়।</p>
   <p class="credit">Developed by CSM Mohasin Alam</p>
+</div>
+
+<div id="lockLog" class="screen" hidden>
+  <header class="home-header"><div class="brand"><div><b>Sign-in log</b></div></div><button class="icon" id="lockLogBack" aria-label="ফিরে যান">←</button></header>
+  <pre id="lockLogBox" style="white-space:pre-wrap;word-break:break-word;font-size:11px;max-height:70vh;overflow:auto;user-select:text;padding:12px;"></pre>
 </div>
 
 <div id="home" class="screen" hidden>
