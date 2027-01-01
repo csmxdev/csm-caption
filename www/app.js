@@ -498,8 +498,15 @@ async function deleteCsmTemplateLocal(id) {
 }
 async function downloadCsmTemplate(template) {
   const bytes = csmCreateZip(csmPackageFiles(template));
+  const slug = template.name.toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '');
+  const filename = `${slug || 'caption-template'}.csm`;
+  // Android WebView-এ <a download> কাজ করে না, তাই phone-এ native দিয়ে save
+  if (Media?.saveText) {
+    await Media.saveText({ name: filename, text: zipBytesToBase64(bytes), base64: true, mimeType: 'application/octet-stream' });
+    toast(`${filename} Download/CSMCaption-এ save হয়েছে`);
+    return;
+  }
   const url = URL.createObjectURL(new Blob([bytes], { type: 'application/zip' }));
-  const filename = `${template.name.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'caption-template'}.csm`;
   const anchor = el('a', { href: url, download: filename });
   document.body.append(anchor); anchor.click(); anchor.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
@@ -606,7 +613,9 @@ async function setTemplatePublished(template, publish) {
   const action = publish ? 'আবার public' : 'private';
   if (!confirm(`Template-টি ${action} করবেন?`)) return;
   try {
-    await templateApi({ op: 'save', id: template.id, template, publish });
+    // .csm template-এর list-এ html/css থাকে না, তাই আগে পুরোটা আনতে হয়
+    const full = template.runtime === 'html-css' ? csmCloudRecord(await fetchCloudCsmTemplate(template.id)) : template;
+    await templateApi({ op: 'save', id: template.id, template: full, publish });
     await openTemplateCategory(TEMPLATE_CATEGORIES.find((item) => item.id === activeTemplateCategory));
   } catch (error) { toast(`❌ ${error.message}`); }
 }
@@ -745,16 +754,18 @@ async function launchTemplate(template, autoCaption = true) {
       customTemplate = template.html ? template : await fetchCloudCsmTemplate(template.id);
     }
     const { path } = await Media.open({ uri: item.uri, slot: 'video' });
-    if (template) Object.assign(style, DEFAULT_STYLE, template.style);
+    const source = customTemplate?.builtin || template;
+    if (template) Object.assign(style, DEFAULT_STYLE, source.style);
     const clip = { id: newId(), uri: item.uri, path, src: Cap.convertFileSrc(path), name: item.name, thumb: item.thumb, size: item.size || 0, sourceDuration: item.duration, in: 0, out: item.duration, volume: 1, muted: false };
     P = {
       uri: item.uri, name: item.name, job: newId(), path, src: clip.src, thumb: item.thumb,
       duration: item.duration, lines: [], edit: { ...newEdit(item.duration), ...(template?.edit || {}) },
       hasAudio: true, fontId: null, sel: -1, layers: [], wm: Math.floor(Math.random() * 4), pick: -1,
       music: null, voices: [], templateId: template?.id || '', templateName: template?.name || '',
-      customTemplate,
+      customTemplate: customTemplate?.builtin ? null : customTemplate,
       templateAutoCaption: !!template && autoCaption, clips: [clip], activeClipIndex: 0, selectedClipId: clip.id, loadedClipId: clip.id,
     };
+    if (customTemplate?.builtin) await useCsmFont(customTemplate);
     const shouldAutoCaption = P.templateAutoCaption;
     if (extraMedia.length) P.templateAutoCaption = false;
     $('editorProjectName').textContent = item.name || 'New project';
@@ -2006,7 +2017,8 @@ ${L.anim === 'bounce' ? '.csm-word.is-active{animation:csm-bounce 450ms both}' :
 @keyframes csm-pop{from{transform:scale(.6);opacity:.2}to{transform:scale(1);opacity:1}}
 @keyframes csm-bounce{0%{transform:translateY(-.35em);opacity:.1}65%{transform:translateY(.08em);opacity:1}100%{transform:translateY(0)}}
 `;
-  return { runtime: 'html-css', name: TEMPLATES[key]?.name || key, description: 'Built-in caption look exported as an editable CSM package', category: 'short', html, css, assets };
+  return { runtime: 'html-css', name: TEMPLATES[key]?.name || key, description: 'Built-in caption look exported as a CSM package', category: 'short', html, css, assets,
+    builtin: { style: JSON.parse(JSON.stringify(activeStyle)) } };
 }
 
 function templateCard(key) {
@@ -2025,11 +2037,35 @@ function templateCard(key) {
       catch (error) { toast(`❌ CSM export হয়নি: ${error.message}`); }
     } })));
 }
+/** .csm-এর সাথে আসা নিজের font (থাকলে) চালু করা */
+async function useCsmFont(template) {
+  const family = template.builtin?.style.font || '';
+  const entry = Object.entries(template.assets || {}).find(([path]) => /^assets\/custom-font\.(ttf|otf)$/i.test(path));
+  if (!/^CsmUploaded[a-f0-9]{32}$/.test(family) || !entry) return;
+  const bytes = zipBase64ToBytes(entry[1].split(',')[1]);
+  const face = new FontFace(family, bytes);
+  await face.load();
+  document.fonts.add(face);
+  const name = (template.name || 'font').slice(0, 32);
+  Object.assign(P, { fontId: family.slice('CsmUploaded'.length), fontBlob: new File([bytes], `${name}.${entry[0].split('.').at(-1)}`), fontName: name });
+}
+
 function customTemplateCard(template, source = 'local') {
   const preview = el('div', { className: 'csm-card-preview' });
   const shadow = preview.attachShadow({ mode: 'open' });
   const previewStyle = document.createElement('style');
-  if (template.html) {
+  if (template.builtin && TEMPLATES[template.builtin.style?.template]) {
+    const key = template.builtin.style.template, t = TEMPLATES[key];
+    const canvas = el('canvas', { width: 300, height: 130 }), ctx = canvas.getContext('2d');
+    const draw = () => {
+      ctx.clearRect(0, 0, 300, 130);
+      drawCaption(ctx, { ...DEFAULT_STYLE, ...template.builtin.style, anim: 'none', size: 12 / (t.scale || 1) }, [{ w: 'দারুণ', s: 0, e: 1 }, { w: 'ভিডিও', s: 1, e: 2 }], 1.5, 150, 65, 360, 360);
+    };
+    draw();
+    document.fonts.load(fontStr(t.font, 40), 'দারুণ ভিডিও').then(draw);
+    canvas.style.width = '100%';
+    shadow.replaceChildren(canvas);
+  } else if (template.html) {
     try {
       const frame = csmRenderMarkup(template, [{ w: 'দারুণ', s: 0, e: 0.6 }, { w: 'ভিডিও', s: 0.6, e: 1.5 }], 0.8, 300, 130);
       previewStyle.textContent = `${frame.css}.csm-template-root{transform:scale(.4)!important;transform-origin:top left!important}`;
@@ -2053,6 +2089,11 @@ function customTemplateCard(template, source = 'local') {
         ...(source === 'mine' ? { cloudId: template.id, published: template.published === true } : {}),
         ownerType: 'local',
       });
+      if (selected.builtin) {
+        await useCsmFont(selected);
+        applyCaptionTemplate(selected.builtin, selected.name);
+        return;
+      }
       P.customTemplate = selected;
       P.design = null; P.capMotion = null;
       P.templateName = selected.name;

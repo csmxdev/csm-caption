@@ -89,6 +89,20 @@ function csmSafeCss(source, assets) {
     if (!/^assets\/[\w.-]+$/i.test(path) || !assets[path]) throw new Error(`style.css asset invalid: ${path}`);
   }
 }
+/** built-in look-এর আসল style; এটা থাকলে app নিজের renderer দিয়ে আঁকে, তাই design হুবহু থাকে */
+function csmSafeBuiltin(value) {
+  const source = value?.style;
+  if (!source || !Object.hasOwn(TEMPLATES, source.template)) return null;
+  const text = (item) => typeof item === 'string' && item.length <= 64;
+  const style = {};
+  for (const [key, fallback] of Object.entries(DEFAULT_STYLE)) {
+    const item = source[key];
+    if (item === undefined) continue;
+    if (typeof fallback === 'number' ? Number.isFinite(item) && Math.abs(item) <= 100
+      : item === null || text(item) || Number.isFinite(item) || Array.isArray(item) && item.length <= 8 && item.every(text)) style[key] = item;
+  }
+  return { style };
+}
 function normalizeCsmTemplate(manifest, files) {
   if (!manifest || manifest.format !== CSM_PACKAGE_FORMAT || manifest.version !== CSM_PACKAGE_VERSION) throw new Error('CSM manifest format/version unsupported');
   if (typeof manifest.name !== 'string' || !manifest.name.trim() || manifest.name.trim().length > 32) throw new Error('Template name ১–৩২ অক্ষরের হতে হবে');
@@ -119,6 +133,7 @@ function normalizeCsmTemplate(manifest, files) {
     html: safeHtml,
     css: cssText,
     assets,
+    ...(csmSafeBuiltin(manifest.builtin) ? { builtin: csmSafeBuiltin(manifest.builtin) } : {}),
   };
 }
 async function csmReadPackage(file) {
@@ -145,6 +160,7 @@ function csmPackageFiles(template) {
   const manifest = JSON.stringify({
     format: CSM_PACKAGE_FORMAT, version: CSM_PACKAGE_VERSION,
     name: template.name, description: template.description || '', category: template.category,
+    ...(template.builtin ? { builtin: template.builtin } : {}),
   }, null, 2);
   let html = template.html;
   const assetFiles = {};
@@ -172,6 +188,7 @@ function csmCloudRecord(template) {
     html: template.html,
     css: template.css,
     assets: { ...(template.assets || {}) },
+    ...(template.builtin ? { builtin: template.builtin } : {}),
   };
 }
 function csmTemplateFromCloud(record) {
@@ -179,7 +196,7 @@ function csmTemplateFromCloud(record) {
   const files = new Map([
     ['manifest.json', new TextEncoder().encode(JSON.stringify({
       format: CSM_PACKAGE_FORMAT, version: CSM_PACKAGE_VERSION, name: record.name,
-      description: record.description || '', category: record.category,
+      description: record.description || '', category: record.category, builtin: record.builtin,
     }))],
     ['caption.html', new TextEncoder().encode(record.html || '')],
     ['style.css', new TextEncoder().encode(record.css || '')],
