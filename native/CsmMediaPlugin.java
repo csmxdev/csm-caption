@@ -566,7 +566,12 @@ public class CsmMediaPlugin extends Plugin {
 
     private void captureAfterVisual(WebView view) {
         if (Build.VERSION.SDK_INT >= 23) {
-            view.postVisualStateCallback(System.nanoTime(), requestId -> captureCsmFrame(view));
+            view.postVisualStateCallback(System.nanoTime(), new WebView.VisualStateCallback() {
+                @Override
+                public void onComplete(long requestId) {
+                    captureCsmFrame(view);
+                }
+            });
         } else {
             view.postDelayed(() -> captureCsmFrame(view), 80);
         }
