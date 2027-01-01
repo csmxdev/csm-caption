@@ -20,7 +20,7 @@ const ICONS = {
 };
 const icon = (n) => `<svg class="i" viewBox="0 0 24 24"><path d="${ICONS[n]}"/></svg>`;
 
-const DEFAULT_STYLE = { template: 'hormozi', font: 'auto', color: '', highlight: '', anim: 'auto', size: 8, x: 0.5, y: 0.76, per: 3, letter: 0, word: 0.3, lineGap: 1.45, stroke: null, strokeColor: '', shadow: null, shadowColor: '' };
+const DEFAULT_STYLE = { template: 'hormozi', font: 'auto', color: '', highlight: '', anim: 'auto', size: 8, x: 0.5, y: 0.76, per: 3, letter: 0, word: 0.3, lineGap: 1.45, stroke: null, strokeColor: '', shadow: null, shadowColor: '', panel: 'auto', mode: 'auto', glow: undefined, wordBox: undefined, entryDir: 'none', entryMotion: '', entryStagger: 'line', entrySpeed: 1 };
 const newEdit = (end) => ({ start: 0, end, speed: 1, volume: 1, ratio: 'original', filter: 'none', enhance: null, enhanceAmount: 80, adjust: {}, intro: 'none', outro: 'none' });
 const DEFAULT_CLIP_TRANSFORM = Object.freeze({ x: 0, y: 0, scale: 1, rotation: 0, flipX: false, flipY: false, fit: 'fill' });
 const clipTransform = (clip) => {
@@ -679,7 +679,18 @@ async function openTemplateCategory(category) {
     const preview = el('div', { className: 'template-option-look' }, el('span', { textContent: 'Aa' }), el('i'));
     const previewColor = template.style?.highlight;
     if (typeof previewColor === 'string' && /^#[\da-f]{3,8}$/i.test(previewColor)) preview.querySelector('i').style.background = `linear-gradient(90deg,${previewColor},#ffffff)`;
+    if (template.id.startsWith('signature-')) {
+      const c = el('canvas', { width: 300, height: 130 }), ctx = c.getContext('2d'), t = TEMPLATES[template.style.template];
+      const draw = () => {
+        ctx.clearRect(0, 0, 300, 130);
+        drawCaption(ctx, { ...DEFAULT_STYLE, template: template.style.template, anim: 'none', size: (template.style.template.startsWith('art') ? 9 : 13) / (t.scale || 1) }, [{ w: 'দারুণ', s: 0, e: 1 }, { w: 'ভিডিও', s: 1, e: 2 }], 1.5, 150, 65, 360, 360);
+      };
+      draw();
+      document.fonts.load(fontStr(t.font, 40), 'দারুণ ভিডিও').then(draw);
+      preview.replaceChildren(c);
+    }
     const card = el('article', { className: 'template-option' }, preview, content, use);
+    if (template.id.startsWith('signature-')) card.classList.add('premium-option', 'signature-option');
     if (template.category === 'premium') card.classList.add('premium-option');
     if (template.custom && template.ownerType === 'mine') {
       if (template.published) card.append(el('button', {

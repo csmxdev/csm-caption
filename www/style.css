@@ -461,3 +461,9 @@ button:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visi
 .bug-report-heading{display:grid;gap:3px}.bug-report-heading b{font-size:12px}.bug-report-heading small{color:var(--dim);font-size:10px}
 .bug-report-item>p{font-size:12px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere}
 .bug-report-image{width:min(100%,260px);max-height:260px;object-fit:contain;justify-self:start;border:1px solid var(--stroke);border-radius:10px;background:#060912}
+
+.signature-option{grid-template-columns:1fr auto}
+.signature-option .template-option-look{grid-column:1/-1;height:auto;background:linear-gradient(145deg,#15111f,#33293f)}
+.signature-option canvas{width:100%;max-width:300px;height:auto}
+.signature-option .template-card-copy{grid-column:1}
+.signature-option .template-use{grid-column:2;width:auto}
