@@ -2186,7 +2186,7 @@ async function enhanceNow() {
   P.edit.filter = 'enhance'; if (panel) redo();
 }
 
-const PANELS = {
+const EDIT_PANELS = {
   json: () => designPanel(),
   motion: () => motionPanel(),
   text: () => [
@@ -2479,7 +2479,7 @@ function openPanel(name) {
   const keep = panel === name ? $('panelBody').scrollTop : 0;
   panel = name; $('panel').hidden = false;
   $('panelTitle').textContent = TOOLS[name][0];
-  $('panelBody').replaceChildren(...PANELS[name]());
+  $('panelBody').replaceChildren(...EDIT_PANELS[name]());
   $('panelBody').scrollTop = keep;
   [...$('tools').children].forEach((b) => b.classList.toggle('on', b.dataset.tool === name));
 }
