@@ -694,7 +694,7 @@ function drawPanel(ctx, kind, w, h, px) {
 }
 
 /** গঠনে আলাদা neon effect (0,0 = বাম-মাঝ) */
-function drawFx(ctx, L, text, width, px, active) {
+function drawTextFx(ctx, L, text, width, px, active) {
   const fill = paint(ctx, active ? L.hi : L.color, px), tone = solid(active ? L.hi : L.color);
   const glow = (color, blur = 0.45) => { ctx.shadowColor = color; ctx.shadowBlur = px * blur; };
   const line = (color, size, dx = 0, dy = 0) => { ctx.strokeStyle = color; ctx.lineWidth = px * size; ctx.strokeText(text, dx, dy); };
@@ -778,7 +778,7 @@ function drawWord(ctx, L, text, width, px, active) {
     for (let i = d; i > 0; i -= 2) text_(i, i);
   }
   if (L.drop) { ctx.fillStyle = L.drop[0]; ctx.globalAlpha *= 0.65; text_(px * L.drop[1], px * L.drop[1]); ctx.globalAlpha /= 0.65; }
-  if (L.fx) return drawFx(ctx, L, text, width, px, active);
+  if (L.fx) return drawTextFx(ctx, L, text, width, px, active);
   const marked = active && L.brush;
   if (L.long) {
     ctx.fillStyle = L.long[0];

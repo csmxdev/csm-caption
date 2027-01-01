@@ -738,6 +738,12 @@ async function launchTemplate(template, autoCaption = true) {
   closeTemplateChooser();
   $('pickMsg').textContent = 'খোলা হচ্ছে…';
   try {
+    // cloud .csm (html-css) template-এর style থাকে না, পুরো html/css আলাদা করে আনতে হয়
+    let customTemplate = null;
+    if (template?.runtime === 'html-css') {
+      await csmTemplatesReady;
+      customTemplate = template.html ? template : await fetchCloudCsmTemplate(template.id);
+    }
     const { path } = await Media.open({ uri: item.uri, slot: 'video' });
     if (template) Object.assign(style, DEFAULT_STYLE, template.style);
     const clip = { id: newId(), uri: item.uri, path, src: Cap.convertFileSrc(path), name: item.name, thumb: item.thumb, size: item.size || 0, sourceDuration: item.duration, in: 0, out: item.duration, volume: 1, muted: false };
@@ -746,7 +752,7 @@ async function launchTemplate(template, autoCaption = true) {
       duration: item.duration, lines: [], edit: { ...newEdit(item.duration), ...(template?.edit || {}) },
       hasAudio: true, fontId: null, sel: -1, layers: [], wm: Math.floor(Math.random() * 4), pick: -1,
       music: null, voices: [], templateId: template?.id || '', templateName: template?.name || '',
-      customTemplate: null,
+      customTemplate,
       templateAutoCaption: !!template && autoCaption, clips: [clip], activeClipIndex: 0, selectedClipId: clip.id, loadedClipId: clip.id,
     };
     const shouldAutoCaption = P.templateAutoCaption;
@@ -1939,10 +1945,13 @@ const redo = () => openPanel(panel);
 
 /** template-এর আসল চেহারার ছোট ছবি */
 function applyCaptionTemplate(template, name = '') {
+  const oldPer = style.per;
   for (const key of Object.keys(style)) delete style[key];
   Object.assign(style, DEFAULT_STYLE, template.style);
-  if (P) P.customTemplate = null;
+  // JSON design বা AI Motion চালু থাকলে নতুন template দেখা যেত না, তাই বন্ধ করা হলো
+  P.customTemplate = null; P.design = null; P.capMotion = null; designText = '';
   P.templateName = name;
+  if (style.per !== oldPer && P.lines.length) regroup();
   applyLook();
   redo();
 }
