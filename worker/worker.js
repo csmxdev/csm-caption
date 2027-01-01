@@ -182,6 +182,36 @@ async function backup(env, uid, b) {
   return json({ ok: true });
 }
 
+async function bugReportApi(env, uid, email, req) {
+  if (req.method !== 'POST') return json({ error: 'method not allowed' }, 405);
+  if (Number(req.headers.get('content-length') || 0) > 200 * 1024) return json({ error: 'Report ২০০KB-এর বেশি হতে পারবে না' }, 413);
+  const raw = await req.text();
+  if (raw.length > 200 * 1024) return json({ error: 'Report ২০০KB-এর বেশি হতে পারবে না' }, 413);
+  let body;
+  try { body = JSON.parse(raw); } catch { return json({ error: 'Report data ভুল' }, 400); }
+  const description = typeof body.description === 'string' ? body.description.trim() : '';
+  if (description.length < 8 || description.length > 2000) return json({ error: 'সমস্যার বিবরণ ৮–২০০০ অক্ষরের মধ্যে লিখুন' }, 400);
+  let screenshot = '';
+  if (body.screenshot) {
+    const match = typeof body.screenshot === 'string' && /^data:image\/jpeg;base64,([A-Za-z0-9+/]+={0,2})$/.exec(body.screenshot);
+    if (!match || match[1].length > 164000) return json({ error: 'Screenshot format/size ভুল' }, 400);
+    let bytes;
+    try { bytes = Uint8Array.from(atob(match[1]), (character) => character.charCodeAt(0)); }
+    catch { return json({ error: 'Screenshot data পড়া যায়নি' }, 400); }
+    if (bytes.length < 4 || bytes.length > 120 * 1024
+      || bytes[0] !== 0xff || bytes[1] !== 0xd8 || bytes[2] !== 0xff
+      || bytes.at(-2) !== 0xff || bytes.at(-1) !== 0xd9) return json({ error: 'JPEG screenshot invalid বা ১২০KB-এর বেশি' }, 400);
+    screenshot = body.screenshot;
+  }
+  if (!env.BUG_REPORT_LIMIT?.limit) throw new Error('Bug report rate limit configured নেই');
+  if (!(await env.BUG_REPORT_LIMIT.limit({ key: uid })).success) return json({ error: 'অনেকগুলো report হয়েছে; ১ মিনিট পরে চেষ্টা করুন' }, 429);
+  const id = crypto.randomUUID().replaceAll('-', '');
+  const report = { id, email: String(email || '').slice(0, 254), description, screenshot, createdAt: Date.now() };
+  const saved = await db(env, `bugReports/${id}`, { method: 'PUT', body: JSON.stringify(report) });
+  if (!saved.ok) throw new Error('Bug report save করা যায়নি');
+  return json({ ok: true, id });
+}
+
 async function fontsApi(env, uid, admin, req) {
   const personalPath = `fonts/users/${uid}`;
   if (req.method === 'GET') {
@@ -275,6 +305,7 @@ const TEMPLATE_ENTRY_MOTIONS = new Set(['', 'fade', 'slide', 'fall', 'fly', 'spi
 const TEMPLATE_ENTRY_STAGGERS = new Set(['line', 'word']);
 const templateId = (id) => /^[a-f0-9]{32}$/.test(id || '');
 const templateColor = (value) => typeof value === 'string' && /^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(value);
+const templateFill = (value) => templateColor(value) || (Array.isArray(value) && value.length >= 2 && value.length <= 8 && value.every(templateColor));
 function boundedNumber(value, min, max, fallback) {
   const number = Number(value);
   return Number.isFinite(number) ? Math.min(max, Math.max(min, number)) : fallback;
@@ -282,14 +313,68 @@ function boundedNumber(value, min, max, fallback) {
 function cleanTemplateText(value, max) {
   return String(value || '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, max);
 }
+function safeCsmHtml(html, assets) {
+  const tags = new Set(['div', 'span', 'p', 'section', 'article', 'strong', 'b', 'em', 'i', 'u', 'small', 'sup', 'sub', 'br', 'img', 'h1', 'h2', 'h3', 'mark']);
+  const attributes = new Set(['class', 'id', 'title', 'role', 'aria-label', 'alt', 'src', 'width', 'height']);
+  const tagPattern = /<\/?([a-z][a-z0-9-]*)\b([^>]*)>/gi;
+  let remainder = html, match;
+  while ((match = tagPattern.exec(html))) {
+    const [tagText, tagName, rawAttributes] = match;
+    if (!tags.has(tagName.toLowerCase())) return false;
+    remainder = remainder.replace(tagText, '');
+    const source = rawAttributes.replace(/\/\s*$/, '');
+    let cursor = 0;
+    while (cursor < source.length) {
+      while (/\s/.test(source[cursor] || '')) cursor++;
+      if (cursor >= source.length) break;
+      const attr = /^\s*([a-z][a-z0-9-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/i.exec(source.slice(cursor));
+      if (!attr || !attributes.has(attr[1].toLowerCase())) return false;
+      const value = attr[2] ?? attr[3] ?? attr[4] ?? '';
+      if (attr[1].toLowerCase() === 'src' && (!/^assets\/[\w.-]+$/i.test(value) || !assets[value])) return false;
+      if (['width', 'height'].includes(attr[1].toLowerCase()) && !/^\d{1,4}$/.test(value)) return false;
+      cursor += attr[0].length;
+    }
+  }
+  return !remainder.includes('<');
+}
+function safeCsmCss(css, assets) {
+  const normalized = css.replace(/\/\*[\s\S]*?\*\//g, ' ');
+  if (/<\/style\b|\\|@import\b|expression\s*\(|javascript\s*:|https?\s*:|file\s*:/i.test(normalized)) return false;
+  const urls = [...normalized.matchAll(/\burl\s*\(\s*(['"]?)([^'")]+)\1\s*\)/gi)];
+  if (/\burl\s*\(/i.test(normalized.replace(/\burl\s*\(\s*(['"]?)([^'")]+)\1\s*\)/gi, ''))) return false;
+  return urls.every((match) => /^assets\/[\w.-]+$/i.test(match[2].trim()) && assets[match[2].trim()]);
+}
+function csmTemplateRecord(value) {
+  if (!value || value.runtime !== 'html-css' || !TEMPLATE_CATEGORIES.has(value.category)) return null;
+  const name = cleanTemplateText(value.name, 32), description = cleanTemplateText(value.description, 100);
+  const html = typeof value.html === 'string' ? value.html : '', css = typeof value.css === 'string' ? value.css : '';
+  if (!name || !html.includes('{{words}}') && !html.includes('{{text}}')
+    || new TextEncoder().encode(html).length > 48 * 1024 || new TextEncoder().encode(css).length > 48 * 1024) return null;
+  if (!safeCsmHtml(html, value.assets || {})
+    || /<\/style\b|javascript\s*:/i.test(html)
+    || !safeCsmCss(css, value.assets || {})) return null;
+  if (!value.assets || typeof value.assets !== 'object' || Array.isArray(value.assets) || Object.keys(value.assets).length > 24) return null;
+  let assetBytes = 0;
+  for (const [path, dataUrl] of Object.entries(value.assets)) {
+    if (!/^assets\/[\w.-]+$/i.test(path) || typeof dataUrl !== 'string'
+      || !/^data:(?:image\/(?:png|jpeg|webp)|font\/(?:woff|woff2|ttf|otf));base64,[a-z0-9+/=]+$/i.test(dataUrl)) return null;
+    assetBytes += Math.floor((dataUrl.split(',')[1].length * 3) / 4);
+    if (assetBytes > 600 * 1024) return null;
+  }
+  return { runtime: 'html-css', name, description, category: value.category, html, css, assets: value.assets };
+}
 function templateRecord(body) {
   const value = body.template;
+  if (value?.runtime === 'html-css') return csmTemplateRecord(value);
   if (!value || !TEMPLATE_CATEGORIES.has(value.category)) return null;
   const style = value.style || {}, edit = value.edit || {};
   if (!TEMPLATE_STYLES.has(style.template) || !TEMPLATE_FONTS.has(style.font) && !/^CsmUploaded[a-f0-9]{32}$/.test(style.font || '') || !TEMPLATE_ANIMS.has(style.anim))
     return null;
   const color = (key) => style[key] === '' || style[key] == null ? '' : templateColor(style[key]) ? style[key] : null;
-  const colors = Object.fromEntries(['color', 'highlight', 'strokeColor', 'shadowColor', 'glow'].map((key) => [key, color(key)]));
+  const fill = (key) => style[key] === '' || style[key] == null ? '' : templateFill(style[key]) ? style[key] : null;
+  const colors = Object.fromEntries(['strokeColor', 'shadowColor', 'glow'].map((key) => [key, color(key)]));
+  colors.color = fill('color');
+  colors.highlight = fill('highlight');
   if (Object.values(colors).some((item) => item === null)) return null;
   const wordBox = style.wordBox === undefined ? undefined
     : style.wordBox === '' ? ''
@@ -344,15 +429,33 @@ async function templateRateLimit(binding, uid, message) {
 }
 async function templatesApi(env, uid, req) {
   if (req.method === 'GET') {
+    const url = new URL(req.url), requestedId = url.searchParams.get('id');
+    if (requestedId) {
+      if (!templateId(requestedId)) return json({ error: 'Template ID ভুল' }, 400);
+      const [personal, publicTemplate] = await Promise.all([
+        readValue(env, `templates/users/${uid}/${requestedId}`), readValue(env, `templates/public/${requestedId}`),
+      ]);
+      const selected = personal || publicTemplate;
+      if (!selected || selected.hidden) return json({ error: 'Template পাওয়া যায়নি' }, 404);
+      const template = { ...selected };
+      delete template.owner;
+      return json({ ok: true, template: { id: requestedId, ...template } });
+    }
     const [mine, community] = await Promise.all([
       readObject(env, `templates/users/${uid}`), readObject(env, 'templates/public'),
     ]);
+    const summary = (id, value) => {
+      const item = { id, ...value };
+      if (item.runtime === 'html-css') { delete item.html; delete item.css; delete item.assets; }
+      return item;
+    };
     return json({
-      mine: Object.entries(mine).map(([id, value]) => ({ id, ...value })),
+      mine: Object.entries(mine).map(([id, value]) => summary(id, value)),
       community: Object.entries(community).map(([id, value]) => {
-        const template = { ...value };
+        const template = summary(id, value);
+        if (value.owner === uid) template.ownedByMe = true;
         delete template.owner;
-        return { id, ...template };
+        return template;
       })
         .filter((item) => !item.hidden)
         .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)).slice(0, 100),
@@ -360,7 +463,7 @@ async function templatesApi(env, uid, req) {
   }
   if (req.method !== 'POST') return json({ error: 'method not allowed' }, 405);
   const rawBody = await req.text();
-  if (rawBody.length > 20000) return json({ error: 'Template request খুব বড়' }, 413);
+  if (rawBody.length > 1000000) return json({ error: 'Template request খুব বড়' }, 413);
   const body = JSON.parse(rawBody);
   const id = String(body.id || '');
   if (body.op === 'report') {
@@ -404,7 +507,7 @@ async function templatesApi(env, uid, req) {
   const record = templateRecord(body);
   if (!record) return json({ error: 'Template settings ভুল' }, 400);
   const publish = body.publish === true;
-  const font = record.style.font.match(/^CsmUploaded([a-f0-9]{32})$/);
+  const font = record.style?.font?.match(/^CsmUploaded([a-f0-9]{32})$/);
   if (font) {
     const fontId = font[1];
     const [shared, personal] = await Promise.all([
@@ -565,6 +668,21 @@ export default {
       if (u.pathname === '/api/admin' && req.method === 'POST') {
         if (!admin) return json({ error: 'অনুমতি নেই' }, 403);
         const b = await req.json();
+        if (b.op === 'bug-reports') {
+          const response = await db(env, 'bugReports');
+          if (!response.ok) throw new Error('Bug report লোড করা যায়নি');
+          const reports = (await response.json()) || {};
+          return json({
+            reports: Object.values(reports).filter((report) => report && /^[a-f0-9]{32}$/.test(report.id || ''))
+              .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)).slice(0, 30),
+          });
+        }
+        if (b.op === 'delete-bug-report') {
+          if (!/^[a-f0-9]{32}$/.test(b.id || '')) return json({ error: 'Bug report ID ভুল' }, 400);
+          const response = await db(env, `bugReports/${b.id}`, { method: 'DELETE' });
+          if (!response.ok) throw new Error('Bug report মুছতে পারেনি');
+          return json({ ok: true });
+        }
         if (b.op === 'mark-read' && /^[\w-]+$/.test(b.uid || '')) {
           await change(env, b.uid, (x) => ({ ...x, newUser: false }));
         } else if (b.op !== 'notifications' && /^[\w-]+$/.test(b.uid || '')) {
@@ -580,6 +698,7 @@ export default {
       if (me.disabled && !admin) return json({ error: 'আপনার account বন্ধ আছে' }, 403);
       if (u.pathname === '/api/account' && req.method === 'GET') return json({ email: me.email, credits: me.credits, disabled: !!me.disabled, admin });
       if (u.pathname === '/api/fonts') return await fontsApi(env, uid, admin, req);
+      if (u.pathname === '/api/bug-report') return await bugReportApi(env, uid, user.email, req);
       if (u.pathname === '/api/design' && req.method === 'POST') return await design(env, uid, admin, req);
       if (u.pathname === '/api/motion' && req.method === 'POST') return await motion(env, uid, admin, req);
       if (u.pathname === '/api/templates') return await templatesApi(env, uid, req);

@@ -118,10 +118,13 @@ function show(name, push = true) {
   SCREENS.forEach((s) => ($(s).hidden = s !== name));
   if (name !== 'editor') { $('vid').pause(); $('music').pause(); P?.voices.forEach((v) => v.audio.pause()); if (typeof stopRecording === 'function') stopRecording(); }
   if (name === 'editor') fit();
+  if (name === 'home') showWelcomeIfNeeded();
 }
 window.onpopstate = (e) => {
   if (screen === 'lock') return;
   if (screen === 'picker' && pickerCancel) { const cancel = pickerCancel; pickerCancel = null; cancel(); }
+  if (!$('welcomeDialog').hidden) { dismissWelcome(); history.pushState({ name: screen }, ''); return; }
+  if (!$('problemDialog').hidden) { closeProblemDialog(); history.pushState({ name: screen }, ''); return; }
   if (!$('saveTemplateDialog').hidden) { $('saveTemplateDialog').hidden = true; history.pushState({ name: screen }, ''); return; }
   if (!$('templateSetup').hidden) { $('templateSetup').hidden = true; history.pushState({ name: screen }, ''); return; }
   if (!$('exportSetup').hidden) { $('exportSetup').hidden = true; history.pushState({ name: screen }, ''); return; }
@@ -139,6 +142,17 @@ $('watermarkRemove').onclick = () => askPin();
 let toastTimer;
 function toast(t) { $('toast').textContent = t; $('toast').hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => ($('toast').hidden = true), 3500); }
 
+function showWelcomeIfNeeded() {
+  if (!store.get('csm-welcome-v1')) $('welcomeDialog').hidden = false;
+}
+function dismissWelcome() {
+  store.set('csm-welcome-v1', '1');
+  store.set('guide-home', '1');
+  $('welcomeDialog').hidden = true;
+}
+$('welcomeAccept').onclick = dismissWelcome;
+$('welcomeDialog').addEventListener('click', (event) => { if (event.target === $('welcomeDialog')) dismissWelcome(); });
+
 /* ---------- Google sign in (Firebase) ---------- */
 const GoogleAuth = window.Capacitor?.registerPlugin?.('GoogleAuth') || window.Capacitor?.Plugins?.GoogleAuth;
 const apiUrls = () => (window.API_URLS || window.API_URL || '').split(',').map((s) => s.trim().replace(/\/$/, '')).filter(Boolean);
@@ -155,6 +169,82 @@ async function apiFetch(path, init = {}) {
   if (!response.ok || data.error) throw new Error(data.error || `Server error ${response.status}`);
   return data;
 }
+$('reportProblem').onclick = () => {
+  $('problemReportForm').reset();
+  $('problemReportStatus').textContent = '';
+  clearProblemScreenshot();
+  $('problemDialog').hidden = false;
+  $('problemDescription').focus();
+};
+$('problemClose').onclick = closeProblemDialog;
+$('problemDialog').addEventListener('click', (event) => { if (event.target === $('problemDialog')) closeProblemDialog(); });
+function clearProblemScreenshot() {
+  $('problemScreenshot').value = '';
+  $('problemScreenshotPreview').hidden = true;
+  $('problemScreenshotImage').removeAttribute('src');
+  reportScreenshotData = '';
+}
+function closeProblemDialog() {
+  $('problemDialog').hidden = true;
+  clearProblemScreenshot();
+}
+let reportScreenshotData = '';
+async function compressProblemScreenshot(file) {
+  if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) throw new Error('PNG, JPG অথবা WebP screenshot দিন');
+  const bitmap = await createImageBitmap(file);
+  try {
+    let scale = Math.min(1, 1100 / Math.max(bitmap.width, bitmap.height));
+    for (const quality of [0.72, 0.58, 0.44]) {
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+      canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+      canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', quality));
+      if (blob && blob.size <= 120 * 1024) {
+        return await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result));
+          reader.onerror = () => reject(new Error('Screenshot পড়া যায়নি'));
+          reader.readAsDataURL(blob);
+        });
+      }
+      scale *= 0.78;
+    }
+    throw new Error('Screenshot ১২০KB-এর নিচে ছোট করা যায়নি');
+  } finally { bitmap.close(); }
+}
+$('problemScreenshot').onchange = async () => {
+  const file = $('problemScreenshot').files?.[0];
+  if (!file) return;
+  $('problemReportStatus').textContent = 'Screenshot ছোট করা হচ্ছে…';
+  try {
+    reportScreenshotData = await compressProblemScreenshot(file);
+    $('problemScreenshotImage').src = reportScreenshotData;
+    $('problemScreenshotPreview').hidden = false;
+    $('problemReportStatus').textContent = 'Screenshot যুক্ত হয়েছে। পাঠানোর আগে preview দেখে নিন।';
+  } catch (error) {
+    clearProblemScreenshot();
+    $('problemReportStatus').textContent = `❌ ${error.message}`;
+  }
+};
+$('removeProblemScreenshot').onclick = clearProblemScreenshot;
+$('problemReportForm').onsubmit = async (event) => {
+  event.preventDefault();
+  const submit = $('problemSubmit');
+  submit.disabled = true;
+  $('problemReportStatus').textContent = 'Report নিরাপদে পাঠানো হচ্ছে…';
+  try {
+    await apiFetch('/api/bug-report', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ description: $('problemDescription').value.trim(), screenshot: reportScreenshotData }),
+    });
+    closeProblemDialog();
+    toast('Report পাঠানো হয়েছে—ধন্যবাদ সাহায্য করার জন্য');
+  } catch (error) {
+    $('problemReportStatus').textContent = `❌ ${error.message}`;
+  } finally { submit.disabled = false; }
+};
 let session = null;
 try { session = JSON.parse(store.get('session') || 'null'); } catch {}
 function setSession(s) { session = s; store.set('session', s ? JSON.stringify(s) : ''); $('account').textContent = s?.email || ''; }
@@ -353,61 +443,108 @@ $('more').onclick = loadMore;
 $('newProject').onclick = () => openPicker('video', startProject, true);
 
 let pendingMedia = null, pendingExtraMedia = [], activeTemplateCategory = '', savedTemplates = { mine: [], community: [] };
-function readImportedTemplates() {
-  try {
-    const stored = JSON.parse(store.get(TEMPLATE_STORAGE_KEY) || '[]');
-    return Array.isArray(stored) ? stored.map((item) => ({
-      ...normalizeTemplateJson({ format: TEMPLATE_JSON_FORMAT, version: TEMPLATE_JSON_VERSION, template: item }),
-      id: item.id,
-      custom: true,
-      ownerType: 'local',
-    })).filter((item) => typeof item.id === 'string') : [];
-  } catch { return []; }
+const csmLibraryDb = new Promise((resolve, reject) => {
+  const request = indexedDB.open('csm-template-library', 1);
+  request.onupgradeneeded = () => request.result.createObjectStore('templates', { keyPath: 'id' });
+  request.onsuccess = () => resolve(request.result);
+  request.onerror = () => reject(request.error);
+});
+const idbRequest = (request) => new Promise((resolve, reject) => { request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
+async function loadCsmTemplates() {
+  const db = await csmLibraryDb, tx = db.transaction('templates', 'readonly');
+  return idbRequest(tx.objectStore('templates').getAll());
 }
-let importedTemplates = readImportedTemplates();
-
-function downloadTemplateJson(template) {
-  const blob = new Blob([JSON.stringify(templateJsonFile(template), null, 2)], { type: 'application/json' });
-  const url = URL.createObjectURL(blob);
-  const anchor = el('a', { href: url, download: `${template.name.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'caption-template'}.json` });
-  document.body.append(anchor);
-  anchor.click();
-  anchor.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
-function saveImportedTemplates(templates) {
-  const next = [...templates, ...importedTemplates].slice(0, 50);
-  const serialized = JSON.stringify(next);
-  store.set(TEMPLATE_STORAGE_KEY, serialized);
-  if (store.get(TEMPLATE_STORAGE_KEY) !== serialized) throw new Error('Template local storage-এ save হয়নি; কিছু space খালি করুন');
+let importedTemplates = [], cloudCsmTemplates = [];
+const csmTemplatesReady = loadCsmTemplates().then((items) => {
+  importedTemplates = items.map((item) => ({
+    ...csmTemplateFromCloud(csmCloudRecord(item)),
+    id: item.id,
+    ...(item.cloudId && { cloudId: item.cloudId }),
+    ...(item.published === true && { published: true }),
+    ownerType: 'local',
+  }));
+  if (panel === 'style') redo();
+}).catch((error) => toast(`❌ Template library পড়া যায়নি: ${error.message}`));
+async function saveCsmTemplateLocal(template) {
+  const current = await loadCsmTemplates(), next = [template, ...current.filter((item) => item.id !== template.id)];
+  if (next.length > 50 || next.reduce((sum, item) => sum + new Blob([JSON.stringify(item)]).size, 0) > 30 * 1024 * 1024)
+    throw new Error('Device library limit পূর্ণ; কিছু CSM template সরান');
+  const db = await csmLibraryDb, tx = db.transaction('templates', 'readwrite');
+  tx.objectStore('templates').put(template);
+  await new Promise((resolve, reject) => { tx.oncomplete = resolve; tx.onerror = () => reject(tx.error); tx.onabort = () => reject(tx.error); });
   importedTemplates = next;
 }
+async function deleteCsmTemplateLocal(id) {
+  const db = await csmLibraryDb, tx = db.transaction('templates', 'readwrite');
+  tx.objectStore('templates').delete(id);
+  await new Promise((resolve, reject) => { tx.oncomplete = resolve; tx.onerror = () => reject(tx.error); tx.onabort = () => reject(tx.error); });
+  importedTemplates = importedTemplates.filter((item) => item.id !== id);
+}
+async function downloadCsmTemplate(template) {
+  const bytes = csmCreateZip(csmPackageFiles(template));
+  const url = URL.createObjectURL(new Blob([bytes], { type: 'application/zip' }));
+  const filename = `${template.name.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'caption-template'}.csm`;
+  const anchor = el('a', { href: url, download: filename });
+  document.body.append(anchor); anchor.click(); anchor.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+async function fetchCloudCsmTemplate(id) {
+  const result = await apiFetch(`/api/templates?id=${encodeURIComponent(id)}`);
+  return { ...csmTemplateFromCloud(result.template), id, ownerType: 'cloud' };
+}
+async function syncCsmTemplate(template) {
+  try {
+    const id = template.cloudId || newId();
+    const result = await templateApi({ op: 'save', id, template: csmCloudRecord(template), publish: false });
+    const updated = { ...template, cloudId: id, published: false };
+    await saveCsmTemplateLocal(updated);
+    toast('CSM template cloud-এ private sync হয়েছে');
+    redo();
+  } catch (error) { toast(`❌ Cloud sync হয়নি: ${error.message}`); }
+}
+async function setCsmTemplatePublished(template, publish, source) {
+  if (!confirm(publish ? 'এই CSM template Community gallery-তে প্রকাশ করবেন?' : 'এই CSM template Community gallery থেকে private করবেন?')) return;
+  try {
+    const id = template.cloudId || (/^[a-f0-9]{32}$/.test(template.id || '') ? template.id : newId());
+    const full = template.html ? template : await fetchCloudCsmTemplate(id);
+    await templateApi({ op: 'save', id, template: csmCloudRecord(full), publish });
+    if (source === 'local') await saveCsmTemplateLocal({ ...full, id: template.id, cloudId: id, published: publish, ownerType: 'local' });
+    toast(publish ? 'CSM template Community gallery-তে প্রকাশ হয়েছে' : 'CSM template এখন private');
+    await loadCsmCloudLibrary();
+  } catch (error) { toast(`❌ Template visibility বদলায়নি: ${error.message}`); }
+}
+async function reportCsmTemplate(template) {
+  if (!confirm('এই public CSM template report করবেন?')) return;
+  try {
+    const result = await templateApi({ op: 'report', id: template.id });
+    toast(result.hidden ? 'Report review-এর জন্য template লুকানো হয়েছে' : 'Report পাঠানো হয়েছে');
+    await loadCsmCloudLibrary();
+  } catch (error) { toast(`❌ Report পাঠানো যায়নি: ${error.message}`); }
+}
+async function loadCsmCloudLibrary() {
+  try {
+    await csmTemplatesReady;
+    const library = await apiFetch('/api/templates');
+    cloudCsmTemplates = [
+      ...(library.mine || []).filter((item) => item.runtime === 'html-css').map((item) => ({ ...item, ownerType: 'cloud', collection: 'mine' })),
+      ...(library.community || []).filter((item) => item.runtime === 'html-css' && !item.ownedByMe).map((item) => ({ ...item, ownerType: 'cloud', collection: 'community' })),
+    ];
+    toast(`${cloudCsmTemplates.length}টি CSM template cloud-এ আছে`);
+    redo();
+  } catch (error) { toast(`❌ Cloud library পড়া যায়নি: ${error.message}`); }
+}
 
-$('templateJsonInput').onchange = async (event) => {
+$('csmTemplateInput').onchange = async (event) => {
   const file = event.target.files?.[0];
   event.target.value = '';
   if (!file) return;
   try {
-    if (file.size > 128 * 1024) throw new Error('JSON ফাইল সর্বোচ্চ ১২৮KB হতে পারবে');
-    const data = JSON.parse(await file.text());
-    const rawTemplates = data?.format !== TEMPLATE_JSON_FORMAT || data?.version !== TEMPLATE_JSON_VERSION
-      ? null
-      : data.template
-        ? [data]
-        : Array.isArray(data.templates)
-          ? data.templates.map((template) => ({ format: TEMPLATE_JSON_FORMAT, version: TEMPLATE_JSON_VERSION, template }))
-          : null;
-    if (!rawTemplates || !rawTemplates.length || rawTemplates.length > 30) throw new Error('একটি template JSON অথবা সর্বোচ্চ ৩০টি template-এর JSON bundle দিন');
-    const imported = rawTemplates.map((item) => ({
-      ...normalizeTemplateJson(item),
-      id: `local-${newId()}`,
-      custom: true,
-      ownerType: 'local',
-    }));
-    saveImportedTemplates(imported);
-    toast(`${imported.length}টি template import হয়েছে`);
-    if (activeTemplateCategory) await openTemplateCategory(TEMPLATE_CATEGORIES.find((item) => item.id === activeTemplateCategory));
+    if (!file.name.toLowerCase().endsWith('.csm')) throw new Error('শুধু .csm template archive দিন');
+    await csmTemplatesReady;
+    const template = { ...await csmReadPackage(file), id: `local-${newId()}`, ownerType: 'local' };
+    await saveCsmTemplateLocal(template);
+    toast(`${template.name} CSM template import হয়েছে`);
+    if (panel === 'style') redo();
   } catch (error) {
     toast(`❌ Import হয়নি: ${error.message}`);
   }
@@ -532,12 +669,6 @@ async function openTemplateCategory(category) {
       $('templateMessage').textContent = `Cloud template লোড হয়নি: ${error.message}`;
     }
   }
-  const localTemplates = importedTemplates.filter((template) => category.id === 'community' || template.category === category.id);
-  templates = [...localTemplates, ...templates];
-  const importCard = el('article', { className: 'template-create-card template-json-tools' },
-    el('b', { textContent: 'JSON Template' }),
-    el('span', { textContent: 'নিজের JSON template import করুন বা যেকোনো style-এর JSON export করে share করুন।' }),
-    el('button', { type: 'button', className: 'ghost small', textContent: 'JSON Import', onclick: () => $('templateJsonInput').click() }));
   const cards = templates.map((template) => {
     const categoryName = TEMPLATE_CATEGORIES.find((item) => item.id === template.category)?.title || 'Community';
     const use = el('button', { type: 'button', className: 'template-use primary small', textContent: 'এই template নিন', onclick: () => launchTemplate(template) });
@@ -549,10 +680,7 @@ async function openTemplateCategory(category) {
     const previewColor = template.style?.highlight;
     if (typeof previewColor === 'string' && /^#[\da-f]{3,8}$/i.test(previewColor)) preview.querySelector('i').style.background = `linear-gradient(90deg,${previewColor},#ffffff)`;
     const card = el('article', { className: 'template-option' }, preview, content, use);
-    card.append(el('button', {
-      type: 'button', className: 'mini template-json-export', textContent: 'JSON Export',
-      onclick: () => downloadTemplateJson(template),
-    }));
+    if (template.category === 'premium') card.classList.add('premium-option');
     if (template.custom && template.ownerType === 'mine') {
       if (template.published) card.append(el('button', {
         type: 'button', className: 'mini template-publish-toggle',
@@ -563,15 +691,6 @@ async function openTemplateCategory(category) {
       if (template.hidden) card.classList.add('template-hidden');
     } else if (template.custom && template.ownerType === 'community') {
       card.append(el('button', { type: 'button', className: 'mini template-report', textContent: 'Report', onclick: () => reportTemplate(template.id) }));
-    } else if (template.custom && template.ownerType === 'local') {
-      card.append(el('button', {
-        type: 'button', className: 'mini template-delete', textContent: 'লোকাল থেকে মুছুন',
-        onclick: () => {
-          importedTemplates = importedTemplates.filter((item) => item.id !== template.id);
-          store.set(TEMPLATE_STORAGE_KEY, JSON.stringify(importedTemplates));
-          openTemplateCategory(category);
-        },
-      }));
     }
     return card;
   });
@@ -581,7 +700,7 @@ async function openTemplateCategory(category) {
       el('span', { textContent: 'Editor-এ font, caption ও ratio customize করে নিজের cloud template save করুন।' }),
       el('button', { type: 'button', className: 'ghost small', textContent: 'Custom template তৈরি', onclick: () => launchTemplate(null, false) })));
   }
-  $('templateGallery').replaceChildren(importCard, ...cards);
+  $('templateGallery').replaceChildren(...cards);
   if (!cards.length) $('templateGallery').append(el('p', { className: 'dim', textContent: 'এই category-তে template নেই।' }));
 }
 
@@ -600,6 +719,7 @@ async function launchTemplate(template, autoCaption = true) {
       duration: item.duration, lines: [], edit: { ...newEdit(item.duration), ...(template?.edit || {}) },
       hasAudio: true, fontId: null, sel: -1, layers: [], wm: Math.floor(Math.random() * 4), pick: -1,
       music: null, voices: [], templateId: template?.id || '', templateName: template?.name || '',
+      customTemplate: null,
       templateAutoCaption: !!template && autoCaption, clips: [clip], activeClipIndex: 0, selectedClipId: clip.id, loadedClipId: clip.id,
     };
     const shouldAutoCaption = P.templateAutoCaption;
@@ -1535,6 +1655,36 @@ function syncAudio(t) {
   }
 }
 
+let csmPreviewKey = '', csmPreviewSize = '', csmPreviewLoading = false, csmPreviewLatest = null;
+function drawCsmCaptionPreview(template, line, time, width, height) {
+  const [renderWidth, renderHeight] = targetSize(vid.videoWidth, vid.videoHeight, P.edit.ratio, +$('res').value);
+  const key = `${P.job}:${template.id || template.name}:${Math.round(time * 30)}:${renderWidth}x${renderHeight}`;
+  csmPreviewLatest = { template, line, time, width, height };
+  const iframe = $('csmCaption'), size = `${renderWidth}x${renderHeight}`;
+  iframe.style.width = `${renderWidth}px`;
+  iframe.style.height = `${renderHeight}px`;
+  iframe.style.transform = `scale(${width / renderWidth})`;
+  if (csmPreviewLoading && csmPreviewSize === size) return;
+  if (!iframe.contentDocument?.getElementById('csm-document-style') || csmPreviewSize !== size) {
+    csmPreviewSize = size;
+    csmPreviewLoading = true;
+    iframe.onload = () => {
+      csmPreviewLoading = false;
+      csmPreviewKey = '';
+      const latest = csmPreviewLatest;
+      if (latest) drawCsmCaptionPreview(latest.template, latest.line, latest.time, latest.width, latest.height);
+    };
+    iframe.srcdoc = csmRenderDocument(template, line, time, renderWidth, renderHeight);
+    return;
+  }
+  if (csmPreviewKey === key) return;
+  const frame = csmRenderMarkup(template, line, time, renderWidth, renderHeight);
+  iframe.contentDocument.getElementById('csm-document-style').textContent =
+    `html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent}${frame.css}`;
+  iframe.contentDocument.body.innerHTML = frame.html;
+  csmPreviewKey = key;
+}
+
 function frame() {
   requestAnimationFrame(frame);
   if (!P || screen !== 'editor' || task) return; // export চলার সময় প্রিভিউ থামে
@@ -1585,8 +1735,17 @@ function frame() {
   drawVignette(vctx, w, h);
   P.layers.forEach((l, i) => { if (!l.timelineHidden && t >= l.start && t <= l.end) boxes.push({ ...drawLayer(vctx, layerAt(l, t), w, h), target: i }); });
   const line = P.lines.find((l) => t >= l[0].s && t <= l[l.length - 1].e);
-  if (shown) drawDesign(vctx, shown, P.lines, t, w, h);
-  else if (line) boxes.push({ ...(P.capMotion ? drawMotionCaption(vctx, line, t, w, h) : drawCaption(vctx, style, line, t, style.x * w, style.y * h, w, h)), target: 'cap' });
+  if (shown) {
+    $('csmCaption').hidden = true;
+    drawDesign(vctx, shown, P.lines, t, w, h);
+  }
+  else if (line && P.customTemplate) {
+    $('csmCaption').hidden = false;
+    drawCsmCaptionPreview(P.customTemplate, line, t, stageW, stageH);
+  } else {
+    $('csmCaption').hidden = true;
+    if (line) boxes.push({ ...(P.capMotion ? drawMotionCaption(vctx, line, t, w, h) : drawCaption(vctx, style, line, t, style.x * w, style.y * h, w, h)), target: 'cap' });
+  }
   if (!unlocked()) boxes.push({ ...drawMark(vctx, w, h, P.wm), target: 'wm' });
   if (tr.color) { vctx.globalAlpha = tr.alpha; vctx.fillStyle = tr.color; vctx.fillRect(0, 0, w, h); vctx.globalAlpha = 1; }
 }
@@ -1752,6 +1911,68 @@ const ghost = (textContent, onclick) => el('button', { className: 'ghost', textC
 const redo = () => openPanel(panel);
 
 /** template-এর আসল চেহারার ছোট ছবি */
+function applyCaptionTemplate(template, name = '') {
+  for (const key of Object.keys(style)) delete style[key];
+  Object.assign(style, DEFAULT_STYLE, template.style);
+  if (P) P.customTemplate = null;
+  P.templateName = name;
+  applyLook();
+  redo();
+}
+
+async function builtinCsmTemplate(key, currentStyle = null) {
+  const activeStyle = { ...DEFAULT_STYLE, template: key, ...(currentStyle || {}) };
+  const L = look(activeStyle), fill = (value) => Array.isArray(value) ? `linear-gradient(90deg,${value.join(',')})` : value;
+  const font = L.font || 'CsmHind', color = fill(L.color), highlight = fill(L.hi);
+  const panel = L.panel === 'glass' ? 'background:rgba(255,255,255,.2);backdrop-filter:blur(8px);border:1px solid #ffffff88;'
+    : L.panel === 'soft' ? 'background:rgba(8,8,12,.62);'
+      : L.panel === 'bar' ? 'background:rgba(10,10,16,.82);border-left:6px solid #f59e0b;'
+        : L.panel === 'paper' ? 'background:#fbf4e2;color:#1c1917;' : '';
+  const stroke = L.stroke ? `-webkit-text-stroke:${L.stroke[1]}em ${L.stroke[0]};` : '';
+  const shadow = L.shadow ? `text-shadow:0 2px ${Math.max(1, L.shadow * 14)}px ${L.shadowColor || '#000'};` : '';
+  const glow = L.glow ? `filter:drop-shadow(0 0 9px ${L.glow});` : '';
+  const activeBox = L.wordBox ? `background:linear-gradient(90deg,${L.wordBox.join(',')});padding:.05em .22em;border-radius:.2em;` : '';
+  const normalFill = Array.isArray(L.color) ? `background:${color};background-clip:text;-webkit-text-fill-color:transparent;` : `color:${color};`;
+  const activeFill = Array.isArray(L.hi) ? `background:${highlight};background-clip:text;-webkit-text-fill-color:transparent;` : `color:${highlight};`;
+  const html = '<div class="csm-caption">{{words}}</div>';
+  const assets = {};
+  let fontFaces = '';
+  if (/^Csm(?:Hind|Baloo|Serif|Galada|Atma|Anek|Tiro)$/.test(font)) {
+    const source = await fetch('fonts.css').then((response) => {
+      if (!response.ok) throw new Error('Built-in font file পড়া যায়নি');
+      return response.text();
+    });
+    const rules = source.split('}').filter((rule) => rule.includes(`font-family:${font};`));
+    const bundled = [];
+    for (const rule of rules) {
+      const match = /url\(([^)]+)\)/.exec(rule);
+      if (!match) continue;
+      const fontPath = match[1].replace(/^['"]|['"]$/g, '');
+      const response = await fetch(fontPath);
+      if (!response.ok) throw new Error(`Font asset পাওয়া যায়নি: ${fontPath}`);
+      const name = fontPath.split('/').at(-1), assetPath = `assets/${name}`;
+      assets[assetPath] = `data:${zipMime(assetPath)};base64,${zipBytesToBase64(new Uint8Array(await response.arrayBuffer()))}`;
+      bundled.push(rule.replace(match[0], `url(${assetPath})`));
+    }
+    fontFaces = `${bundled.join('}')}${bundled.length ? '}' : ''}`;
+  } else if (/^CsmUploaded[a-f0-9]{32}$/.test(font) && P?.fontBlob) {
+    const extension = /\.(ttf|otf)$/i.exec(P.fontBlob.name || '')?.[1]?.toLowerCase() || 'ttf';
+    const assetPath = `assets/custom-font.${extension}`;
+    assets[assetPath] = `data:${zipMime(assetPath)};base64,${zipBytesToBase64(new Uint8Array(await P.fontBlob.arrayBuffer()))}`;
+    fontFaces = `@font-face{font-family:${font};src:url(${assetPath}) format('${extension === 'otf' ? 'opentype' : 'truetype'}');font-weight:100 900}`;
+  }
+  const css = `${fontFaces}
+.csm-caption{position:absolute;left:${activeStyle.x * 100}%;top:${activeStyle.y * 100}%;transform:translate(-50%,-50%);display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:${activeStyle.word}em;max-width:90%;padding:.18em .32em;border-radius:.24em;${panel}font-family:${font},sans-serif;font-size:${activeStyle.size}vmin;font-weight:800;line-height:${activeStyle.lineGap};letter-spacing:${activeStyle.letter}em;${normalFill}${stroke}${shadow}${glow}}
+.csm-word{display:inline-block}
+.csm-word.is-active{${activeFill}${activeBox}}
+${L.anim === 'pop' ? '.csm-word.is-active{animation:csm-pop 280ms both}' : ''}
+${L.anim === 'bounce' ? '.csm-word.is-active{animation:csm-bounce 450ms both}' : ''}
+@keyframes csm-pop{from{transform:scale(.6);opacity:.2}to{transform:scale(1);opacity:1}}
+@keyframes csm-bounce{0%{transform:translateY(-.35em);opacity:.1}65%{transform:translateY(.08em);opacity:1}100%{transform:translateY(0)}}
+`;
+  return { runtime: 'html-css', name: TEMPLATES[key]?.name || key, description: 'Built-in caption look exported as an editable CSM package', category: 'short', html, css, assets };
+}
+
 function templateCard(key) {
   const t = TEMPLATES[key], c = el('canvas', { width: 300, height: 130 }), ctx = c.getContext('2d');
   const draw = () => {
@@ -1760,8 +1981,66 @@ function templateCard(key) {
   };
   draw();
   document.fonts.load(fontStr(t.font, 40), 'দারুণ ভিডিও').then(draw);
-  return el('button', { className: 'tpl' + (style.template === key ? ' on' : ''), onclick: () => { Object.assign(style, { template: key, font: 'auto', color: '', highlight: '', anim: 'auto', stroke: null, strokeColor: '', shadow: null, shadowColor: '' }); applyLook(); redo(); } },
-    c, el('small', { textContent: t.name }));
+  return el('div', { className: 'tpl-entry' },
+    el('button', { className: 'tpl' + (style.template === key ? ' on' : ''), onclick: () => applyCaptionTemplate({ style: { template: key } }) },
+      c, el('small', { textContent: t.name })),
+    el('div', { className: 'tpl-actions' }, el('button', { className: 'mini tpl-export', type: 'button', title: `${t.name} CSM export`, 'aria-label': `${t.name} CSM export`, textContent: 'Export .csm', onclick: async () => {
+      try { await downloadCsmTemplate(await builtinCsmTemplate(key)); }
+      catch (error) { toast(`❌ CSM export হয়নি: ${error.message}`); }
+    } })));
+}
+function customTemplateCard(template, source = 'local') {
+  const preview = el('div', { className: 'csm-card-preview' });
+  const shadow = preview.attachShadow({ mode: 'open' });
+  const previewStyle = document.createElement('style');
+  if (template.html) {
+    try {
+      const frame = csmRenderMarkup(template, [{ w: 'দারুণ', s: 0, e: 0.6 }, { w: 'ভিডিও', s: 0.6, e: 1.5 }], 0.8, 300, 130);
+      previewStyle.textContent = `${frame.css}.csm-template-root{transform:scale(.4)!important;transform-origin:top left!important}`;
+      const content = document.createElement('template');
+      content.innerHTML = frame.html;
+      shadow.replaceChildren(previewStyle, content.content.cloneNode(true));
+    } catch (error) {
+      previewStyle.textContent = ':host{display:grid;place-items:center;background:#181827;color:#fff;font:700 14px sans-serif}';
+      shadow.replaceChildren(previewStyle, document.createTextNode(`Preview error: ${error.message}`));
+    }
+  } else {
+    previewStyle.textContent = ':host{display:grid;place-items:center;background:#181827;color:#fff;font:700 14px sans-serif}';
+    shadow.replaceChildren(previewStyle, document.createTextNode('Cloud template'));
+  }
+  const apply = async () => {
+    try {
+      await csmTemplatesReady;
+      const selected = template.html ? template : await fetchCloudCsmTemplate(template.id);
+      if (source !== 'local') await saveCsmTemplateLocal({
+        ...selected, id: `local-${newId()}`,
+        ...(source === 'mine' ? { cloudId: template.id, published: template.published === true } : {}),
+        ownerType: 'local',
+      });
+      P.customTemplate = selected;
+      P.design = null; P.capMotion = null;
+      P.templateName = selected.name;
+      applyLook();
+      redo();
+    } catch (error) { toast(`❌ Template load হয়নি: ${error.message}`); }
+  };
+  const actions = [
+    el('button', { className: 'mini tpl-export', type: 'button', title: `${template.name} CSM export`, 'aria-label': `${template.name} CSM export`, textContent: 'Export .csm', onclick: async () => {
+      try { await downloadCsmTemplate(template.html ? template : await fetchCloudCsmTemplate(template.id)); }
+      catch (error) { toast(`❌ Export হয়নি: ${error.message}`); }
+    } }),
+  ];
+  if (source === 'local' && !template.cloudId) actions.push(el('button', { className: 'mini tpl-cloud', type: 'button', textContent: '☁ Sync', onclick: () => syncCsmTemplate(template) }));
+  if (source === 'local' && template.cloudId) actions.push(el('button', { className: 'mini tpl-cloud', type: 'button', textContent: template.published ? 'Make private' : 'Publish', onclick: () => setCsmTemplatePublished(template, !template.published, source) }));
+  if (source === 'mine') actions.push(el('button', { className: 'mini tpl-cloud', type: 'button', textContent: template.published ? 'Make private' : 'Publish', onclick: () => setCsmTemplatePublished(template, !template.published, source) }));
+  if (source === 'community') actions.push(el('button', { className: 'mini tpl-report', type: 'button', textContent: 'Report', onclick: () => reportCsmTemplate(template) }));
+  if (source === 'local') actions.push(el('button', { className: 'mini tpl-delete', type: 'button', textContent: '×', title: 'Device থেকে মুছুন', onclick: async () => {
+    try { await deleteCsmTemplateLocal(template.id); redo(); }
+    catch (error) { toast(`❌ Template মুছতে পারিনি: ${error.message}`); }
+  } }));
+  return el('div', { className: 'tpl-entry' },
+    el('button', { className: 'tpl', onclick: apply }, preview, el('small', { textContent: template.name })),
+    el('div', { className: 'tpl-actions' }, ...actions));
 }
 const colorRow = (label, value, set) => el('div', { className: 'row' }, el('span', { textContent: label }), el('div', { className: 'swatches' },
   ...['', '#ffffff', '#000000', '#ffe000', '#22d3ee', '#4ade80', '#f472b6', '#fb923c', '#ef4444'].map((c) => {
@@ -1895,9 +2174,27 @@ const PANELS = {
   ],
   style: () => [
     ...(P.design ? [dim('JSON design চালু আছে, তাই এই style দেখা যাবে না।'), ghost('JSON design বন্ধ করুন', () => { P.design = null; designText = ''; redo(); })] : []),
+    ghost('⬆ .csm Import', () => $('csmTemplateInput').click()),
+    ghost('☁ Cloud template library', loadCsmCloudLibrary),
+    ghost('⬇ Current design Export .csm', async () => {
+      try { await downloadCsmTemplate(P.customTemplate || await builtinCsmTemplate(style.template, style)); }
+      catch (error) { toast(`❌ CSM export হয়নি: ${error.message}`); }
+    }),
     ghost('এই style-টি Custom Template হিসেবে save করুন', openSaveTemplate),
     ...[...new Set(Object.values(TEMPLATES).map((t) => t.group))].flatMap((g) => [dim(g),
-      el('div', { className: 'chips' }, ...Object.keys(TEMPLATES).filter((k) => TEMPLATES[k].group === g).map(templateCard))]),
+      el('div', { className: 'chips template-chips' }, ...Object.keys(TEMPLATES).filter((k) => TEMPLATES[k].group === g).map(templateCard))]),
+    ...(importedTemplates.length ? [
+      dim('Device CSM Templates'),
+      el('div', { className: 'chips template-chips' }, ...importedTemplates.map(customTemplateCard)),
+    ] : []),
+    ...(cloudCsmTemplates.some((template) => template.collection === 'mine') ? [
+      dim('My Cloud CSM Templates'),
+      el('div', { className: 'chips template-chips' }, ...cloudCsmTemplates.filter((template) => template.collection === 'mine').map((template) => customTemplateCard(template, 'mine'))),
+    ] : []),
+    ...(cloudCsmTemplates.some((template) => template.collection === 'community') ? [
+      dim('Community CSM Templates'),
+      el('div', { className: 'chips template-chips' }, ...cloudCsmTemplates.filter((template) => template.collection === 'community').map((template) => customTemplateCard(template, 'community'))),
+    ] : []),
     slider('সাইজ', style.size, 4, 16, 0.5, (v) => (style.size = v)),
     slider('অক্ষরের gap', style.letter, 0, 0.8, 0.02, (v) => (style.letter = v)),
     slider('শব্দের gap', style.word, 0, 1.2, 0.05, (v) => (style.word = v)),
@@ -2610,6 +2907,7 @@ async function markCues(dir, width, height, start, end, check) {
 
 /** caption strip-এর ছবিগুলো (animation সহ) */
 async function captionCues(dir, width, height, start, end, check) {
+  if (P.customTemplate) return customCaptionCues(dir, width, height, start, end, check);
   if (P.design) return designCues(dir, width, height, start, end, check);
   if (P.capMotion) return motionCaptionCues(dir, width, height, start, end, check);
   const probe = el('canvas').getContext('2d');
@@ -2626,6 +2924,35 @@ async function captionCues(dir, width, height, start, end, check) {
   }
   // strip-এর কেন্দ্র frame-এর কোথায় বসবে (-1..1, ওপর = +1)
   return { cues, blank, x: style.x * 2 - 1, y: 1 - style.y * 2 };
+}
+async function customCaptionCues(dir, width, height, start, end, check) {
+  const blankCanvas = el('canvas', { width, height });
+  const blank = check(await savePng(blankCanvas, dir, 'csmblank.png')), cues = [];
+  const step = P.edit.speed / 30;
+  let index = 0, lastCss = '';
+  try {
+    for (const line of P.lines) {
+      const from = Math.max(start, line[0]?.s ?? start), to = Math.min(end, line.at(-1)?.e ?? end);
+      if (to <= from) continue;
+      for (let time = from; time < to; time += step) {
+        if (index % 10 === 0) progress('CSM template frame আঁকা হচ্ছে', ((time - start) / Math.max(0.001, end - start)) * 100);
+        const next = Math.min(time + step, to);
+        const frameIndex = index++, name = `csm${frameIndex}.png`;
+        const frame = csmRenderMarkup(P.customTemplate, line, time, width, height);
+        const rendered = check(await Media.renderCsmFrame({
+          dir, name, width, height,
+          html: frameIndex === 0 ? csmRenderDocument(P.customTemplate, line, time, width, height) : '',
+          css: frameIndex > 0 && frame.css !== lastCss ? frame.css : '',
+          markup: frameIndex > 0 ? frame.html : '',
+        }));
+        lastCss = frame.css;
+        cues.push({ s: Math.round((time - start) * 1000), e: Math.max(Math.round((time - start) * 1000) + 1, Math.round((next - start) * 1000)), path: rendered.path });
+      }
+    }
+  } finally {
+    await Media.releaseCsmRenderer({});
+  }
+  return { cues, blank, x: 0, y: 0 };
 }
 /** caption motion: পুরো frame-এর ছবি, যাতে নড়লে কেটে না যায় */
 async function motionCaptionCues(dir, width, height, start, end, check) {

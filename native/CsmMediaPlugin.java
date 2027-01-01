@@ -7,6 +7,7 @@ import android.content.ContentValues;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Matrix;
 import android.media.MediaMetadataRetriever;
@@ -17,6 +18,12 @@ import android.os.Looper;
 import android.provider.MediaStore;
 import android.util.Base64;
 import android.util.Size;
+import android.view.View;
+import android.view.ViewGroup;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
 import androidx.annotation.OptIn;
 import androidx.media3.common.C;
 import androidx.media3.common.Effect;
@@ -85,6 +92,14 @@ public class CsmMediaPlugin extends Plugin {
     private Transformer transformer;
     private PluginCall running;
     private String runningId;
+    private WebView csmRenderer;
+    private PluginCall csmFrameCall;
+    private File csmFrameFile;
+    private int csmFrameWidth;
+    private int csmFrameHeight;
+    private int csmPageWidth;
+    private int csmPageHeight;
+    private boolean csmPageReady;
 
     private String readAlias() {
         return Build.VERSION.SDK_INT >= 33 ? "media" : "storage";
@@ -415,6 +430,174 @@ public class CsmMediaPlugin extends Plugin {
                 JSObject res = new JSObject();
                 res.put("path", "file://" + f.getAbsolutePath());
                 call.resolve(res);
+            } catch (Exception e) {
+                call.reject(String.valueOf(e.getMessage()));
+            }
+        });
+    }
+
+    /** HTML/CSS caption frame rendered by the same Android WebView engine as the editor preview. */
+    @PluginMethod
+    public void renderCsmFrame(PluginCall call) {
+        String html = call.getString("html", "");
+        String css = call.getString("css", "");
+        String markup = call.getString("markup", "");
+        String dirName = call.getString("dir", "");
+        String name = call.getString("name", "");
+        int width = call.getInt("width", 0), height = call.getInt("height", 0);
+        if (html.length() > 8 * 1024 * 1024 || css.length() > 2 * 1024 * 1024 || markup.length() > 64 * 1024
+            || html.isEmpty() && markup.isEmpty()
+            || !dirName.matches("[A-Za-z0-9_-]{1,80}") || !name.matches("[A-Za-z0-9_.-]{1,80}")
+            || width < 2 || height < 2 || width > 4096 || height > 4096 || (long) width * height > 12_000_000L) {
+            call.reject("CSM frame settings invalid");
+            return;
+        }
+        try {
+            File dir = renderDir(dirName).getCanonicalFile();
+            File output = new File(dir, name).getCanonicalFile();
+            if (!output.getPath().startsWith(dir.getPath() + File.separator)) throw new Exception("CSM frame path invalid");
+            ui.post(() -> loadCsmFrame(call, html, css, markup, output, width, height));
+        } catch (Exception e) {
+            call.reject(String.valueOf(e.getMessage()));
+        }
+    }
+
+    private void loadCsmFrame(PluginCall call, String html, String css, String markup, File output, int width, int height) {
+        if (csmFrameCall != null) {
+            call.reject("CSM renderer busy");
+            return;
+        }
+        if (html.isEmpty() && (!csmPageReady || csmRenderer == null || csmPageWidth != width || csmPageHeight != height)) {
+            call.reject("CSM renderer page is not ready");
+            return;
+        }
+        csmFrameCall = call;
+        csmFrameFile = output;
+        csmFrameWidth = width;
+        csmFrameHeight = height;
+        try {
+            if (csmRenderer == null) {
+                csmRenderer = new WebView(getActivity());
+                WebSettings settings = csmRenderer.getSettings();
+                settings.setJavaScriptEnabled(true);
+                settings.setAllowFileAccess(false);
+                settings.setAllowContentAccess(false);
+                settings.setBlockNetworkLoads(true);
+                settings.setAllowUniversalAccessFromFileURLs(false);
+                settings.setJavaScriptCanOpenWindowsAutomatically(false);
+                settings.setSupportMultipleWindows(false);
+                settings.setTextZoom(100);
+                csmRenderer.setBackgroundColor(Color.TRANSPARENT);
+                csmRenderer.setLayerType(View.LAYER_TYPE_SOFTWARE, null);
+                csmRenderer.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+                csmRenderer.setWebViewClient(new WebViewClient() {
+                    @Override
+                    public void onPageFinished(WebView view, String url) {
+                        if (csmFrameCall != null && view == csmRenderer && "https://csm.local/".equals(url)) {
+                            captureAfterVisual(view);
+                        }
+                    }
+                });
+            }
+            WebView view = csmRenderer;
+            FrameLayout content = getActivity().findViewById(android.R.id.content);
+            ViewGroup.LayoutParams params = view.getLayoutParams();
+            FrameLayout.LayoutParams frameParams = params instanceof FrameLayout.LayoutParams
+                ? (FrameLayout.LayoutParams) params : new FrameLayout.LayoutParams(width, height);
+            frameParams.width = width;
+            frameParams.height = height;
+            frameParams.leftMargin = -width - 100;
+            if (view.getParent() == null) content.addView(view, frameParams);
+            else view.setLayoutParams(frameParams);
+            if (!html.isEmpty()) {
+                csmPageReady = false;
+                csmPageWidth = width;
+                csmPageHeight = height;
+                view.loadDataWithBaseURL("https://csm.local/", html, "text/html", "UTF-8", null);
+            } else {
+                StringBuilder script = new StringBuilder("(function(){var s=document.getElementById('csm-document-style');if(!s)return false;");
+                if (!css.isEmpty()) {
+                    script.append("s.textContent=")
+                        .append(org.json.JSONObject.quote("html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent}" + css))
+                        .append(';');
+                }
+                script.append("document.body.innerHTML=").append(org.json.JSONObject.quote(markup)).append(";return true;})()");
+                view.evaluateJavascript(script.toString(), result -> {
+                    if (csmFrameCall != call) return;
+                    if (!"true".equals(result)) {
+                        finishCsmFrame(null, "CSM frame update failed");
+                        return;
+                    }
+                    captureAfterVisual(view);
+                });
+            }
+            ui.postDelayed(() -> {
+                if (csmFrameCall == call) finishCsmFrame(null, "CSM frame render timeout");
+            }, 15_000);
+        } catch (Exception e) {
+            finishCsmFrame(null, String.valueOf(e.getMessage()));
+        }
+    }
+
+    private void captureCsmFrame(WebView view) {
+        PluginCall call = csmFrameCall;
+        if (call == null) return;
+        try {
+            view.measure(
+                View.MeasureSpec.makeMeasureSpec(csmFrameWidth, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(csmFrameHeight, View.MeasureSpec.EXACTLY)
+            );
+            view.layout(0, 0, csmFrameWidth, csmFrameHeight);
+            Bitmap bitmap = Bitmap.createBitmap(csmFrameWidth, csmFrameHeight, Bitmap.Config.ARGB_8888);
+            view.draw(new Canvas(bitmap));
+            try (OutputStream output = new FileOutputStream(csmFrameFile)) {
+                if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) throw new Exception("CSM PNG encode failed");
+            } finally {
+                bitmap.recycle();
+            }
+            JSObject result = new JSObject();
+            result.put("path", "file://" + csmFrameFile.getAbsolutePath());
+            csmPageReady = true;
+            finishCsmFrame(result, null);
+        } catch (Exception e) {
+            finishCsmFrame(null, String.valueOf(e.getMessage()));
+        }
+    }
+
+    private void captureAfterVisual(WebView view) {
+        if (Build.VERSION.SDK_INT >= 23) {
+            view.postVisualStateCallback(System.nanoTime(), requestId -> captureCsmFrame(view));
+        } else {
+            view.postDelayed(() -> captureCsmFrame(view), 80);
+        }
+    }
+
+    private void finishCsmFrame(JSObject result, String error) {
+        PluginCall call = csmFrameCall;
+        csmFrameCall = null;
+        csmFrameFile = null;
+        if (call == null) return;
+        if (error == null) call.resolve(result);
+        else call.reject(error);
+    }
+
+    @PluginMethod
+    public void releaseCsmRenderer(PluginCall call) {
+        ui.post(() -> {
+            try {
+                if (csmFrameCall != null) finishCsmFrame(null, "CSM frame render cancelled");
+                if (csmRenderer != null) {
+                    csmRenderer.stopLoading();
+                    if (csmRenderer.getParent() instanceof ViewGroup) {
+                        ((ViewGroup) csmRenderer.getParent()).removeView(csmRenderer);
+                    }
+                    csmRenderer.destroy();
+                    csmRenderer = null;
+                }
+                csmPageReady = false;
+                csmPageWidth = 0;
+                csmPageHeight = 0;
+                call.resolve();
             } catch (Exception e) {
                 call.reject(String.valueOf(e.getMessage()));
             }

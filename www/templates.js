@@ -9,6 +9,7 @@ const TEMPLATE_CATEGORIES = [
   { id: 'paper', title: 'Paper', detail: 'হাতে লেখা ও কাগজের টেক্সচার' },
   { id: 'normal', title: 'Normal', detail: 'সাধারণ, সিনেমাটিক ও পরিষ্কার caption' },
   { id: 'neon', title: 'Neon & Glass', detail: 'নিয়ন গ্লো ও স্বচ্ছ গ্লাস লুক' },
+  { id: 'premium', title: 'Premium Collection · 20', detail: 'সোনালি, cinematic, glass ও creator-ready signature look' },
 ];
 
 const STARTER_TEMPLATES = [
@@ -70,103 +71,25 @@ const STARTER_TEMPLATES = [
   { id: 'preset-status-extra-02', category: 'status', name: 'Status Paper', description: 'কাগজের টেক্সচারে স্ট্যাটাস caption', style: { template: 'paper', font: 'CsmAtma', size: 8, x: 0.5, y: 0.74, per: 4, anim: 'pop', stroke: 0.04, strokeColor: '#ffffff', shadow: 0.05 }, edit: { ratio: '9:16', intro: 'white', outro: 'black' } },
   { id: 'preset-status-extra-03', category: 'status', name: 'Status Highlight', description: 'রঙিন বক্সে স্ট্যাটাস টেক্সট', style: { template: 'boxpop', font: 'CsmHind', size: 8.5, x: 0.5, y: 0.73, per: 4, anim: 'pop', stroke: 0.1, strokeColor: '#000000', shadow: 0.07 }, edit: { ratio: '9:16', intro: 'zoom', outro: 'black' } },
   { id: 'preset-status-extra-04', category: 'status', name: 'Status Gold', description: 'প্রিমিয়াম সোনালি স্ট্যাটাস', style: { template: 'gold', font: 'CsmSerif', size: 8, x: 0.5, y: 0.73, per: 4, anim: 'pop', stroke: 0.1, strokeColor: '#3b2200', shadow: 0.07 }, edit: { ratio: '9:16', intro: 'white', outro: 'black' } },
+  { id: 'premium-obsidian-gold', category: 'premium', name: 'Obsidian Gold', description: 'কালো-সোনালি cinematic lyric look', style: { template: 'gold', font: 'CsmTiro', size: 8, x: 0.5, y: 0.79, per: 4, anim: 'fade', panel: 'soft', stroke: 0.1, strokeColor: '#211503', shadow: 0.12, entryDir: 'up', entryMotion: 'fade', entryStagger: 'word', entrySpeed: 0.8 }, edit: { ratio: '9:16', intro: 'black', outro: 'black' } },
+  { id: 'premium-aurora-glass', category: 'premium', name: 'Aurora Glass', description: 'ঠান্ডা aurora রং ও frosted glass panel', style: { template: 'glass', font: 'CsmHind', size: 8.2, x: 0.5, y: 0.77, per: 3, anim: 'slide', panel: 'glass', glow: '#5de7ff', stroke: 0.03, strokeColor: '#14364b', shadow: 0.1, entryDir: 'up', entryMotion: 'slide', entryStagger: 'line', entrySpeed: 0.9 }, edit: { ratio: '9:16', intro: 'black', outro: 'black' } },
+  { id: 'premium-velvet-rose', category: 'premium', name: 'Velvet Rose', description: 'গভীর rose palette-এ elegant script', style: { template: 'script', font: 'CsmGalada', size: 9, x: 0.5, y: 0.76, per: 3, anim: 'karaoke', color: '#ffe5ef', highlight: '#ff86bb', stroke: 0.08, strokeColor: '#42112d', shadow: 0.14, glow: '#ff4fa0', entryDir: 'zoom', entryMotion: 'pop', entryStagger: 'word', entrySpeed: 0.85 }, edit: { ratio: '9:16', intro: 'white', outro: 'black' } },
+  { id: 'premium-sapphire-chrome', category: 'premium', name: 'Sapphire Chrome', description: 'নীল chrome shine, tech creatorদের জন্য', style: { template: 'chrome', font: 'CsmAnek', size: 9.2, x: 0.5, y: 0.73, per: 3, anim: 'slide', color: ['#effbff', '#8ac8ff', '#3863bd'], highlight: ['#ffffff', '#82edff'], stroke: 0.16, strokeColor: '#071b45', shadow: 0.12, glow: '#39a5ff', entryDir: 'left', entryMotion: 'fly', entryStagger: 'word', entrySpeed: 1.1 }, edit: { ratio: '9:16', intro: 'zoom', outro: 'black' } },
+  { id: 'premium-ember-luxe', category: 'premium', name: 'Ember Luxe', description: 'কমলা আগুনের glow-সহ bold reel caption', style: { template: 'fire', font: 'CsmBaloo', size: 10, x: 0.5, y: 0.75, per: 2, anim: 'bounce', stroke: 0.18, strokeColor: '#320800', shadow: 0.13, glow: '#ff5c18', entryDir: 'up', entryMotion: 'fall', entryStagger: 'word', entrySpeed: 1.1 }, edit: { ratio: '9:16', intro: 'zoom', outro: 'black' } },
+  { id: 'premium-prism-holo', category: 'premium', name: 'Prism Hologram', description: 'প্রিজম রঙের iridescent highlight', style: { template: 'holo', font: 'CsmAnek', size: 9, x: 0.5, y: 0.78, per: 3, anim: 'karaoke', stroke: 0.1, strokeColor: '#24204e', shadow: 0.12, glow: '#c084fc', entryDir: 'zoom', entryMotion: 'spin', entryStagger: 'word', entrySpeed: 0.8 }, edit: { ratio: '9:16', intro: 'black', outro: 'black' } },
+  { id: 'premium-editorial-cinema', category: 'premium', name: 'Editorial Cinema', description: 'film-title serif ও নরম lower placement', style: { template: 'cinema', font: 'CsmTiro', size: 6.8, x: 0.5, y: 0.84, per: 6, anim: 'fade', color: '#fff4df', highlight: '#e9c779', stroke: 0.06, strokeColor: '#15100a', shadow: 0.1, entryDir: 'up', entryMotion: 'fade', entryStagger: 'line', entrySpeed: 0.7 }, edit: { ratio: 'original', intro: 'black', outro: 'black' } },
+  { id: 'premium-royal-frame', category: 'premium', name: 'Royal Frame', description: 'রাজকীয় violet-gold box highlight', style: { template: 'boxpop', font: 'CsmSerif', size: 8.5, x: 0.5, y: 0.77, per: 3, anim: 'pop', wordBox: ['#3b1c5a', '#bd8b37'], stroke: 0.09, strokeColor: '#1b102b', shadow: 0.12, entryDir: 'zoom', entryMotion: 'pop', entryStagger: 'word', entrySpeed: 0.9 }, edit: { ratio: '9:16', intro: 'white', outro: 'black' } },
+  { id: 'premium-cyber-noir', category: 'premium', name: 'Cyber Noir', description: 'dark cyber look-এ electric cyan word reveal', style: { template: 'cyber', font: 'CsmAnek', size: 9.5, x: 0.5, y: 0.75, per: 3, anim: 'typewriter', color: '#e5fbff', highlight: '#42f5e9', stroke: 0.13, strokeColor: '#06151c', shadow: 0.13, glow: '#00e5ff', entryDir: 'left', entryMotion: 'fly', entryStagger: 'word', entrySpeed: 1.15 }, edit: { ratio: '9:16', intro: 'black', outro: 'black' } },
+  { id: 'premium-pearl-script', category: 'premium', name: 'Pearl Script', description: 'নরম pearl tone-এ handwriting lyric', style: { template: 'elegant', font: 'CsmGalada', size: 9, x: 0.5, y: 0.79, per: 4, anim: 'karaoke', color: '#fff4f7', highlight: '#ffd5e2', stroke: 0.03, strokeColor: '#39222d', shadow: 0.1, entryDir: 'up', entryMotion: 'fade', entryStagger: 'line', entrySpeed: 0.8 }, edit: { ratio: '9:16', intro: 'white', outro: 'black' } },
+  { id: 'premium-mint-glass', category: 'premium', name: 'Mint Glass', description: 'clean glass panel-এ fresh mint highlight', style: { template: 'glass', font: 'CsmHind', size: 8, x: 0.5, y: 0.76, per: 3, anim: 'fade', color: '#effffb', highlight: '#a7ffe1', panel: 'glass', stroke: 0.02, strokeColor: '#0c3c32', shadow: 0.1, glow: '#53ffd0', entryDir: 'up', entryMotion: 'slide', entryStagger: 'word', entrySpeed: 0.9 }, edit: { ratio: '9:16', intro: 'black', outro: 'black' } },
+  { id: 'premium-sunset-editorial', category: 'premium', name: 'Sunset Editorial', description: 'warm sunset gradient ও polished story caption', style: { template: 'sunset', font: 'CsmSerif', size: 8, x: 0.5, y: 0.81, per: 5, anim: 'fade', stroke: 0.08, strokeColor: '#35152f', shadow: 0.12, glow: '#f770a2', entryDir: 'up', entryMotion: 'fade', entryStagger: 'line', entrySpeed: 0.75 }, edit: { ratio: 'original', intro: 'black', outro: 'black' } },
+  { id: 'premium-marquee-gold', category: 'premium', name: 'Marquee Gold', description: 'stage-light spark সহ showtime gold', style: { template: 'gold', font: 'CsmBaloo', size: 10, x: 0.5, y: 0.72, per: 3, anim: 'bounce', stroke: 0.16, strokeColor: '#392000', shadow: 0.16, glow: '#ffcb45', entryDir: 'zoom', entryMotion: 'pop', entryStagger: 'word', entrySpeed: 1.1 }, edit: { ratio: '9:16', intro: 'zoom', outro: 'black' } },
+  { id: 'premium-comic-couture', category: 'premium', name: 'Comic Couture', description: 'designer comic depth-এ energetic hook', style: { template: 'comic', font: 'CsmBaloo', size: 10.5, x: 0.5, y: 0.74, per: 3, anim: 'bounce', color: '#fff9e5', highlight: '#ffdf68', stroke: 0.18, strokeColor: '#29132f', shadow: 0.14, entryDir: 'zoom', entryMotion: 'pop', entryStagger: 'word', entrySpeed: 1.15 }, edit: { ratio: '9:16', intro: 'zoom', outro: 'black' } },
+  { id: 'premium-minimal-line', category: 'premium', name: 'Minimal Line', description: 'শান্ত, distraction-free editorial subtitle', style: { template: 'clean', font: 'CsmHind', size: 7.2, x: 0.5, y: 0.83, per: 6, anim: 'fade', color: '#ffffff', highlight: '#d9e6ff', panel: 'soft', stroke: 0, shadow: 0.08, entryDir: 'up', entryMotion: 'fade', entryStagger: 'line', entrySpeed: 0.65 }, edit: { ratio: 'original', intro: 'black', outro: 'black' } },
+  { id: 'premium-duotone-pop', category: 'premium', name: 'Duotone Pop', description: 'violet-coral word boxes ও punchy motion', style: { template: 'boxpop', font: 'CsmAnek', size: 9.6, x: 0.5, y: 0.75, per: 3, anim: 'pop', wordBox: ['#6d28d9', '#f43f5e'], stroke: 0.12, strokeColor: '#160b2c', shadow: 0.14, entryDir: 'down', entryMotion: 'fall', entryStagger: 'word', entrySpeed: 1.05 }, edit: { ratio: '9:16', intro: 'zoom', outro: 'black' } },
+  { id: 'premium-karaoke-crimson', category: 'premium', name: 'Karaoke Crimson', description: 'ক্রিমসন highlight-এ sing-along karaoke style', style: { template: 'oneword', font: 'CsmAnek', size: 11, x: 0.5, y: 0.77, per: 2, anim: 'karaoke', color: '#fff7f4', highlight: '#ff647c', stroke: 0.16, strokeColor: '#300a16', shadow: 0.11, glow: '#ff365b', entryDir: 'up', entryMotion: 'pop', entryStagger: 'word', entrySpeed: 1 }, edit: { ratio: '9:16', intro: 'black', outro: 'black' } },
+  { id: 'premium-ocean-glass', category: 'premium', name: 'Ocean Glass', description: 'deep blue translucent panel ও aqua text', style: { template: 'glass', font: 'CsmAnek', size: 8.4, x: 0.5, y: 0.79, per: 4, anim: 'slide', color: '#e6fbff', highlight: '#65e6ff', panel: 'glass', stroke: 0.06, strokeColor: '#052d49', shadow: 0.12, glow: '#33cfff', entryDir: 'right', entryMotion: 'slide', entryStagger: 'word', entrySpeed: 0.9 }, edit: { ratio: '9:16', intro: 'black', outro: 'black' } },
+  { id: 'premium-festival-gold', category: 'premium', name: 'Festival Gold', description: 'উৎসব ও celebration video-র bright gold style', style: { template: 'gold', font: 'CsmAtma', size: 9.5, x: 0.5, y: 0.75, per: 3, anim: 'bounce', stroke: 0.13, strokeColor: '#4b2500', shadow: 0.14, glow: '#ffdf77', entryDir: 'zoom', entryMotion: 'spin', entryStagger: 'word', entrySpeed: 0.9 }, edit: { ratio: '9:16', intro: 'white', outro: 'black' } },
+  { id: 'premium-noir-lower-third', category: 'premium', name: 'Noir Lower Third', description: 'interview ও documentary-র refined lower-third', style: { template: 'lower', font: 'CsmTiro', size: 7.2, x: 0.38, y: 0.85, per: 6, anim: 'slide', color: '#f4f2ed', highlight: '#d6b46a', panel: 'bar', stroke: 0.04, strokeColor: '#0c0b0a', shadow: 0.1, entryDir: 'left', entryMotion: 'slide', entryStagger: 'line', entrySpeed: 0.8 }, edit: { ratio: 'original', intro: 'black', outro: 'black' } },
 ];
 
-const TEMPLATE_JSON_FORMAT = 'csm-caption-template';
-const TEMPLATE_JSON_VERSION = 1;
-const TEMPLATE_STORAGE_KEY = 'csm-caption-imported-templates-v1';
-const TEMPLATE_STYLE_FIELDS = [
-  'template', 'font', 'color', 'highlight', 'anim', 'size', 'x', 'y', 'per', 'letter', 'word', 'lineGap',
-  'stroke', 'strokeColor', 'shadow', 'shadowColor', 'panel', 'mode', 'glow', 'wordBox',
-  'entryDir', 'entryMotion', 'entryStagger', 'entrySpeed',
-];
-const TEMPLATE_CATEGORIES_BY_ID = new Set(TEMPLATE_CATEGORIES.map(({ id }) => id));
-const TEMPLATE_PANELS = new Set(['auto', 'none', 'soft', 'bar', 'glass', 'paper']);
-const TEMPLATE_MODES = new Set(['auto', 'line', 'word', 'reveal']);
-const TEMPLATE_ENTRY_DIRS = new Set(['none', 'up', 'down', 'left', 'right', 'zoom']);
-const TEMPLATE_ENTRY_MOTIONS = new Set(['', 'fade', 'slide', 'fall', 'fly', 'spin', 'pop']);
-const TEMPLATE_ENTRY_STAGGERS = new Set(['line', 'word']);
-const TEMPLATE_TRANSITIONS = new Set(['none', 'black', 'white', 'zoom']);
-const isTemplateColor = (value) => typeof value === 'string' && /^#(?:[\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/i.test(value);
-
-function normalizeTemplateJson(value) {
-  const source = value?.template;
-  if (value?.format !== TEMPLATE_JSON_FORMAT || value?.version !== TEMPLATE_JSON_VERSION || !source || typeof source !== 'object' || Array.isArray(source))
-    throw new Error('JSON format/version সমর্থিত নয়');
-  if (!TEMPLATE_CATEGORIES_BY_ID.has(source.category)) throw new Error('Template category সঠিক নয়');
-  if (typeof source.name !== 'string' || !source.name.trim() || source.name.trim().length > 32) throw new Error('Template name ১–৩২ অক্ষরের হতে হবে');
-  const style = source.style;
-  if (!style || typeof style !== 'object' || Array.isArray(style) || !TEMPLATES[style.template]) throw new Error('Caption style সঠিক নয়');
-  if (!['auto', ...Object.keys(FONTS)].includes(style.font) && !/^CsmUploaded[a-f0-9]{32}$/.test(style.font || '')) throw new Error('Font সমর্থিত নয়');
-  if (!Object.hasOwn(ANIMS, style.anim)) throw new Error('Animation সমর্থিত নয়');
-  const numberRanges = {
-    size: [4, 16], x: [0.05, 0.95], y: [0.05, 0.95], per: [1, 8], letter: [0, 0.8],
-    word: [0, 1.2], lineGap: [0.9, 2.5], stroke: [0, 0.4], shadow: [0, 0.8], entrySpeed: [0.5, 2],
-  };
-  const cleanStyle = {};
-  for (const [key, val] of Object.entries(style)) {
-    if (!TEMPLATE_STYLE_FIELDS.includes(key)) throw new Error(`অজানা style option: ${key}`);
-    if (['color', 'highlight', 'strokeColor', 'shadowColor', 'glow'].includes(key)) {
-      if (val !== '' && !isTemplateColor(val)) throw new Error(`${key} রংটি সঠিক নয়`);
-      cleanStyle[key] = val;
-    } else if (key === 'wordBox') {
-      if (val !== '' && (!Array.isArray(val) || val.length !== 2 || !val.every(isTemplateColor))) throw new Error('wordBox-এ দুইটি hex color দিতে হবে');
-      cleanStyle[key] = val;
-    } else if (numberRanges[key]) {
-      const [min, max] = numberRanges[key];
-      if (val == null && (key === 'stroke' || key === 'shadow')) {
-        cleanStyle[key] = null;
-        continue;
-      }
-      if (typeof val !== 'number' || !Number.isFinite(val) || val < min || val > max) throw new Error(`${key} মান ${min}–${max} এর মধ্যে হতে হবে`);
-      cleanStyle[key] = key === 'per' ? Math.round(val) : val;
-    } else if (key === 'panel') {
-      if (!TEMPLATE_PANELS.has(val)) throw new Error('Panel option সমর্থিত নয়');
-      cleanStyle[key] = val;
-    } else if (key === 'mode') {
-      if (!TEMPLATE_MODES.has(val)) throw new Error('Caption mode সমর্থিত নয়');
-      cleanStyle[key] = val;
-    } else if (key === 'entryDir') {
-      if (!TEMPLATE_ENTRY_DIRS.has(val)) throw new Error('Entry direction সমর্থিত নয়');
-      cleanStyle[key] = val;
-    } else if (key === 'entryMotion') {
-      if (!TEMPLATE_ENTRY_MOTIONS.has(val)) throw new Error('Entry motion সমর্থিত নয়');
-      cleanStyle[key] = val;
-    } else if (key === 'entryStagger') {
-      if (!TEMPLATE_ENTRY_STAGGERS.has(val)) throw new Error('Entry stagger সমর্থিত নয়');
-      cleanStyle[key] = val;
-    } else {
-      cleanStyle[key] = val;
-    }
-  }
-  const edit = source.edit || {};
-  if (!edit || typeof edit !== 'object' || Array.isArray(edit)) throw new Error('Video settings সঠিক নয়');
-  if (edit.ratio != null && !['original', '9:16', '1:1', '4:5', '16:9', 'status'].includes(edit.ratio)) throw new Error('Video ratio সমর্থিত নয়');
-  if (edit.intro != null && !TEMPLATE_TRANSITIONS.has(edit.intro)) throw new Error('Intro transition সমর্থিত নয়');
-  if (edit.outro != null && !['none', 'black', 'white'].includes(edit.outro)) throw new Error('Outro transition সমর্থিত নয়');
-  return {
-    category: source.category,
-    name: source.name.trim(),
-    description: typeof source.description === 'string' ? source.description.trim().slice(0, 100) : '',
-    style: cleanStyle,
-    edit: {
-      ...(edit.ratio ? { ratio: edit.ratio } : {}),
-      ...(edit.intro ? { intro: edit.intro } : {}),
-      ...(edit.outro ? { outro: edit.outro } : {}),
-    },
-  };
-}
-
-function templateJsonFile(template) {
-  return {
-    format: TEMPLATE_JSON_FORMAT,
-    version: TEMPLATE_JSON_VERSION,
-    template: {
-      name: template.name,
-      description: template.description || '',
-      category: template.category,
-      style: Object.fromEntries(TEMPLATE_STYLE_FIELDS.filter((key) => template.style?.[key] !== undefined).map((key) => [key, template.style[key]])),
-      edit: { ...(template.edit || {}) },
-    },
-  };
-}

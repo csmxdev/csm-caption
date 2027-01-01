@@ -33,6 +33,7 @@
 
 <div id="home" class="screen" hidden>
   <header class="home-header"><div class="brand"><img src="icon.png" alt=""><div><small>WELCOME BACK</small><b>CSM Caption</b></div></div><div class="header-actions"><button id="adminNotifications" class="icon notification-button" aria-label="Notifications" hidden>♧<i id="notificationDot" hidden></i></button><button class="icon" id="openSettings" aria-label="সেটিংস"></button></div></header>
+  <button id="reportProblem" class="report-problem-button" type="button"><span>⚑</span><span><b>Report any problem</b><small>Bug পেলে screenshot সহ জানান</small></span><span aria-hidden="true">→</span></button>
   <section class="home-greeting"><p class="eyebrow">YOUR CREATIVE STUDIO</p><h1>আজ কী বানাবেন?</h1><p class="dim">একটা ভিডিও বাছুন, আপনার মতো করে edit করুন।</p></section>
   <button id="newProject" class="hero"><span class="plus">+</span><span class="hero-copy"><b>নতুন project</b><small>ভিডিও বাছুন · caption তৈরি করুন</small></span><span class="hero-arrow" aria-hidden="true">→</span></button>
   <div class="home-stats"><span>সর্বোচ্চ ৫ মিনিট</span><span>১০০ MB পর্যন্ত</span><span>Auto-save draft</span></div>
@@ -40,6 +41,36 @@
   <section class="home-section"><div class="section-heading"><div><p class="eyebrow">PICK UP WHERE YOU LEFT OFF</p><h2>আপনার projects</h2></div></div></section>
   <section class="home-section cloud-section"><div class="section-heading"><div><p class="eyebrow">SYNCED PROJECTS</p><h2>Cloud backup</h2></div></div></section>
   <p class="credit">Developed by CSM Mohasin Alam</p>
+</div>
+
+<div id="welcomeDialog" class="modal-layer" hidden role="dialog" aria-modal="true" aria-labelledby="welcomeTitle">
+  <section class="wizard-card welcome-card">
+    <span class="welcome-mark">✦</span>
+    <p class="eyebrow">WELCOME TO CSM CAPTION</p>
+    <h2 id="welcomeTitle">আপনার ভিডিও, আপনার গল্প</h2>
+    <p class="dim">ভিডিও বেছে AI দিয়ে word-timed caption বানান, অথবা নিজে লিখে style, music আর edit customize করুন। Preview দেখে export করে Gallery-তে save করুন।</p>
+    <div class="welcome-note"><b>একটি গুরুত্বপূর্ণ কথা</b><p>App-টি এখনো উন্নয়নাধীন—সব bug ধরা পড়েনি। কোনো সমস্যা হলে উপরের <b>Report any problem</b> button চাপুন। কী হয়েছে লিখুন; চাইলে screenshot যুক্ত করে সরাসরি পাঠাতে পারবেন।</p></div>
+    <p class="welcome-privacy">AI caption তৈরির সময় শুধু audio অংশ server-এ যায়; আপনার মূল video ফোনেই থাকে। Report পাঠালে আপনার লেখা, account email এবং বেছে দেওয়া screenshot developer-এর কাছে যাবে।</p>
+    <button id="welcomeAccept" class="primary" type="button">বুঝেছি, শুরু করি <span aria-hidden="true">→</span></button>
+  </section>
+</div>
+
+<div id="problemDialog" class="modal-layer" hidden role="dialog" aria-modal="true" aria-labelledby="problemTitle">
+  <form id="problemReportForm" class="wizard-card problem-card">
+    <div class="wizard-top"><span class="eyebrow">HELP IMPROVE THE APP</span><button id="problemClose" class="icon" type="button" aria-label="বন্ধ করুন">×</button></div>
+    <h2 id="problemTitle">কী সমস্যা হয়েছে?</h2>
+    <p class="dim">কী করছিলেন এবং কী সমস্যা দেখেছেন লিখুন। Screenshot দিলে সমস্যা বুঝতে সুবিধা হবে।</p>
+    <label class="dim" for="problemDescription">সমস্যার বিবরণ</label>
+    <textarea id="problemDescription" rows="5" maxlength="2000" minlength="8" required placeholder="যেমন: Export চাপার পর ৫০%-এ আটকে যায়…"></textarea>
+    <label class="problem-attach" for="problemScreenshot">
+      <span class="problem-attach-icon">＋</span><span><b>Screenshot যোগ করুন <small>(ঐচ্ছিক)</small></b><small>ছবিটি ছোট করে নিরাপদে পাঠানো হবে</small></span>
+    </label>
+    <input id="problemScreenshot" class="visually-hidden" type="file" accept="image/png,image/jpeg,image/webp">
+    <div id="problemScreenshotPreview" class="problem-screenshot-preview" hidden><img id="problemScreenshotImage" alt="Report screenshot preview"><button id="removeProblemScreenshot" class="ghost small" type="button">ছবি সরান</button></div>
+    <p class="problem-privacy">Report ও screenshot developer-এর private dashboard-এ থাকবে; public করা হবে না।</p>
+    <p id="problemReportStatus" class="dim" aria-live="polite"></p>
+    <button id="problemSubmit" class="primary" type="submit">Report পাঠান</button>
+  </form>
 </div>
 
 <div id="settings" class="screen" hidden>
@@ -96,6 +127,7 @@
     <div id="stage">
       <video id="vid" playsinline preload="auto" disablepictureinpicture></video>
       <canvas id="gl" hidden></canvas>
+      <iframe id="csmCaption" class="csm-caption-overlay" title="Caption template preview" sandbox="allow-same-origin" aria-hidden="true" hidden></iframe>
       <canvas id="capcv"></canvas>
     </div>
   </div>
@@ -149,7 +181,6 @@
     <div id="templateCategories" class="template-categories"></div>
     <div id="templateGallery" class="template-gallery" hidden></div>
     <p id="templateMessage" class="dim"></p>
-    <input id="templateJsonInput" type="file" accept=".json,application/json" hidden>
   </div>
 </div>
 
@@ -192,11 +223,13 @@
 <div id="toast" hidden></div>
 <input id="fontInput" type="file" accept=".ttf,.otf,font/ttf,font/otf" hidden>
 <input id="subtitleInput" type="file" accept=".srt,.vtt,application/x-subrip,text/vtt" hidden>
+<input id="csmTemplateInput" type="file" accept=".csm,application/zip,application/x-zip-compressed" hidden>
 <script src="config.js"></script>
 <input id="musicInput" type="file" accept="audio/*" hidden>
 <input id="audioTrackInput" type="file" accept="audio/*" multiple hidden>
 <audio id="music" loop></audio>
 <script src="captions.js"></script>
+<script src="csm-template.js"></script>
 <script src="design.js"></script>
 <script src="fx.js"></script>
 <script src="templates.js"></script>

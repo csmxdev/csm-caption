@@ -38,6 +38,7 @@
   function close() { box?.remove(); box = null; }
   function start(name) {
     close();
+    if (name === 'home' && !localStorage.getItem('csm-welcome-v1')) return;
     if (seen(name)) return;
     const steps = STEPS[name];
     box = document.createElement('div'); box.id = 'guide';

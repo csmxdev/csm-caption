@@ -10,7 +10,7 @@ function historyAsset(blob, buffer) {
   return id;
 }
 const state = () => ({
-  lines: P.lines, edit: P.edit, style, design: P.design || null, videoMotion: P.videoMotion || null, capMotion: P.capMotion || null, tracks: P.tracks || {},
+  lines: P.lines, edit: P.edit, style, design: P.design || null, customTemplate: P.customTemplate || null, videoMotion: P.videoMotion || null, capMotion: P.capMotion || null, tracks: P.tracks || {},
   clips: P.clips?.map(({ frames, ...clip }) => ({ ...clip, local: clip.path })) || [],
   selectedClipId: P.selectedClipId, activeClipIndex: P.activeClipIndex,
   name: P.name, wm: P.wm,
@@ -87,7 +87,7 @@ async function travel(from, to) {
     voice.audio.pause();
     if (voice.audio.src.startsWith('blob:')) URL.revokeObjectURL(voice.audio.src);
   }
-  P.lines = s.lines; P.design = s.design; P.videoMotion = s.videoMotion; P.capMotion = s.capMotion; P.tracks = s.tracks; P.name = s.name; P.wm = s.wm;
+  P.lines = s.lines; P.design = s.design; P.customTemplate = s.customTemplate || null; P.videoMotion = s.videoMotion; P.capMotion = s.capMotion; P.tracks = s.tracks; P.name = s.name; P.wm = s.wm;
   designText = ''; P.edit = s.edit; style = { ...s.style }; P.layers = await layersFrom(s.layers); P.sel = P.pick = -1;
   P.music = s.music ? { ...s.music, ...musicAsset } : null;
   if (P.music) $('music').src = URL.createObjectURL(P.music.blob);
@@ -409,6 +409,9 @@ async function adminPanel() {
   if (panelCard.hidden) return;
   try {
     const { users, notifications } = await admin({ op: 'notifications' });
+    let reports = [], reportError = '';
+    try { ({ reports = [] } = await admin({ op: 'bug-reports' })); }
+    catch (error) { reportError = error.message; }
     const search = el('input', { type: 'search', placeholder: 'Email দিয়ে user খুঁজুন…' });
     const userList = el('div', { className: 'admin-user-list' });
     const renderUsers = () => {
@@ -428,8 +431,26 @@ async function adminPanel() {
     const noticeList = el('div', { className: 'notification-list' }, ...(notifications || []).map((n) => el('article', { className: 'notification-item' },
       el('div', {}, el('b', { textContent: 'নতুন user' }), el('small', { textContent: `${n.email || n.id} · ${new Date(n.at || Date.now()).toLocaleString('bn-BD')}` })),
       ghost('দেখা হয়েছে', async () => { try { await admin({ op: 'mark-read', uid: n.id }); adminPanel(); refreshAdminNotifications(); } catch (e) { toast(e.message); } }))));
+    const reportList = el('div', { className: 'bug-report-list' }, ...(reports || []).map((report) => {
+      const image = typeof report.screenshot === 'string' && /^data:image\/jpeg;base64,/.test(report.screenshot)
+        ? el('img', { className: 'bug-report-image', src: report.screenshot, alt: 'User-submitted problem screenshot' })
+        : null;
+      return el('article', { className: 'bug-report-item' },
+        el('div', { className: 'bug-report-heading' },
+          el('b', { textContent: report.email || 'Unknown account' }),
+          el('small', { textContent: new Date(report.createdAt || 0).toLocaleString('bn-BD') })),
+        el('p', { textContent: report.description || '' }),
+        ...(image ? [image] : []),
+        ghost('Report মুছুন', async () => {
+          try { await admin({ op: 'delete-bug-report', id: report.id }); toast('Report মুছে ফেলা হয়েছে'); adminPanel(); }
+          catch (error) { toast(`❌ ${error.message}`); }
+        }));
+    }));
     panelCard.replaceChildren(el('div', { className: 'settings-heading' }, el('span', { className: 'settings-icon', textContent: '⚙' }), el('div', {}, el('b', { textContent: 'Admin dashboard' }), el('small', { textContent: `${Object.keys(users || {}).length} registered users` }))),
       ...(notifications?.length ? [el('h3', { textContent: 'New user notifications' }), noticeList] : []),
+      el('h3', { textContent: `Problem reports · ${reports?.length || 0}` }),
+      ...(reportError ? [el('p', { className: 'err', textContent: `Problem report load হয়নি: ${reportError}` })]
+        : reports.length ? [reportList] : [el('p', { className: 'dim', textContent: 'এখনো কোনো problem report আসেনি।' })]),
       el('h3', { textContent: 'User management' }), search, userList);
   } catch (e) { panelCard.textContent = e.message; }
 }

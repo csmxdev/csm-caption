@@ -103,16 +103,24 @@ input[type=range]{flex:1;accent-color:var(--b);min-width:0}
 #doneThumb{width:70%;max-height:45vh;object-fit:contain;margin:auto;border-radius:20px}
 #toast{position:fixed;left:50%;bottom:calc(var(--bot) + 90px);transform:translateX(-50%);background:#fff;color:#111;padding:10px 18px;border-radius:30px;font-size:13px;z-index:20;width:max-content;max-width:90%;text-align:center}
 
-#vid,#gl,#capcv{position:absolute;inset:0;width:100%;height:100%}
+#vid,#gl,#capcv,#csmCaption{position:absolute;inset:0;width:100%;height:100%}
+#csmCaption{pointer-events:none;overflow:hidden;border:0;background:transparent;transform-origin:top left}
 #vid{object-fit:cover}#gl{pointer-events:none}#capcv{touch-action:none}
 .chips button.tpl{padding:6px;display:grid;justify-items:center;gap:2px;background:linear-gradient(150deg,#3a3f55,#14151d)}
+.template-chips{align-items:stretch}
+.tpl-entry{display:grid;grid-template-columns:1fr auto;gap:5px;flex:none;width:132px}
+.tpl-entry>.tpl{grid-column:1/3;width:100%}
+.tpl-actions{grid-column:1/3;display:flex;gap:4px;justify-content:center;flex-wrap:wrap}
+.tpl-actions .mini{width:auto;height:28px;padding:0 9px;font-size:10px;white-space:nowrap}
+.tpl-actions .tpl-delete{width:28px;padding:0}
+.tpl-entry .tpl canvas,.tpl-entry .tpl .csm-card-preview{width:100%;height:auto;aspect-ratio:300/130;object-fit:contain;overflow:hidden}
 .tpl canvas{width:120px;height:52px}
 .chips button.emoji{font-size:24px;padding:8px 12px}
 .row .wide{width:auto;flex:1}
 button.mini{width:32px;height:32px;border-radius:10px;background:var(--bg);flex:none}
 .swatches button{font-size:13px;font-weight:700}
 #panelBody{grid-auto-rows:max-content;grid-template-columns:minmax(0,1fr)}
-#panel:has(.tpl){max-height:58%}
+#panel:has(.tpl){max-height:68%}
 
 /* glass theme */
 :root{--s:1;--ic:1;--glass:.09;--blur:18px;--round:1;--card:rgb(255 255 255/var(--glass));--line:rgb(255 255 255/.16);--dim:#b4b4c8}
@@ -403,7 +411,6 @@ input[type=range]::-moz-range-thumb{width:13px;height:13px;border:3px solid #fff
 .template-create-card{display:grid;gap:8px;padding:14px;border:1px dashed color-mix(in srgb,var(--b) 55%,var(--stroke));border-radius:15px;background:color-mix(in srgb,var(--b) 8%,var(--surface))}
 .template-create-card b{font-size:13px}
 .template-create-card span{color:var(--dim);font-size:11px;line-height:1.45}
-.template-json-tools{border-style:solid}
 .template-hidden{opacity:.55}
 #saveTemplateForm{border:0}
 #saveTemplateForm input[type=text],#saveTemplateForm select{background:var(--surface-raised);border-color:var(--stroke)}
@@ -425,3 +432,32 @@ button:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visi
 .mact{display:flex;gap:4px}
 #panel:has(.mcard){max-height:64%}
 #panel{z-index:30}
+
+.report-problem-button{display:flex;align-items:center;gap:12px;width:100%;padding:11px 14px;border:1px solid #ff9e6b66;border-radius:17px;background:linear-gradient(110deg,#ff8c5a1c,#ff4d6d0d);text-align:left;flex:none}
+.report-problem-button>span:first-child{display:grid;place-items:center;width:38px;height:38px;border-radius:12px;background:#ff8c5a20;color:#ffae82;font-size:20px}
+.report-problem-button>span:nth-child(2){display:grid;gap:2px;flex:1}
+.report-problem-button b{font-size:12px}.report-problem-button small{color:var(--dim);font-size:10px}.report-problem-button>span:last-child{color:#ffae82;font-size:20px}
+.welcome-card,.problem-card{gap:14px}
+.welcome-card{text-align:left}
+.welcome-mark{display:grid;place-items:center;width:45px;height:45px;border:1px solid #76e7e255;border-radius:15px;background:linear-gradient(140deg,#647cff44,#22c9d644);color:#78e5e0;font-size:24px}
+.welcome-card h2,.problem-card h2{font-size:22px}
+.welcome-card>.dim,.welcome-note p,.welcome-privacy{font-size:12px;line-height:1.6}
+.welcome-note{display:grid;gap:6px;padding:13px;border:1px solid #ffae8240;border-radius:15px;background:#ffae820d}
+.welcome-note>b{color:#ffc09a;font-size:12px}.welcome-note p{color:var(--text)}
+.welcome-privacy{color:var(--dim)}
+#problemReportForm{border:0}
+#problemReportForm textarea{min-height:110px;max-height:35dvh;background:var(--surface-raised);border-color:var(--stroke);user-select:text}
+.problem-attach{display:flex;align-items:center;gap:11px;padding:12px;border:1px dashed var(--stroke);border-radius:14px;background:var(--surface-raised);cursor:pointer}
+.problem-attach-icon{display:grid;place-items:center;width:38px;height:38px;border-radius:11px;background:#22c9d61a;color:var(--b);font-size:24px}
+.problem-attach>span:last-child{display:grid;gap:3px}.problem-attach b{font-size:12px}.problem-attach b small,.problem-attach>span:last-child>small{color:var(--dim);font-size:10px}
+.problem-screenshot-preview{display:flex;align-items:center;gap:12px}.problem-screenshot-preview img{width:76px;height:76px;object-fit:cover;border:1px solid var(--stroke);border-radius:12px}.problem-screenshot-preview .ghost{width:auto;padding:9px 12px;font-size:11px}
+.problem-privacy{color:var(--dim);font-size:10px;line-height:1.45}
+.visually-hidden{position:absolute!important;width:1px!important;height:1px!important;padding:0!important;margin:-1px!important;overflow:hidden!important;clip:rect(0,0,0,0)!important;white-space:nowrap!important;border:0!important}
+.premium-option{border-color:#e9bf6770;background:linear-gradient(115deg,#c48b2712,var(--surface-raised) 55%)}
+.premium-option .template-option-look{background:linear-gradient(145deg,#211a2d,#6b4a76 55%,#d3a84d)}
+.premium-option .template-card-copy small{color:#efce83}
+.bug-report-list{display:grid;gap:9px}
+.bug-report-item{display:grid;gap:9px;padding:12px;border:1px solid var(--stroke);border-radius:14px;background:var(--surface-raised)}
+.bug-report-heading{display:grid;gap:3px}.bug-report-heading b{font-size:12px}.bug-report-heading small{color:var(--dim);font-size:10px}
+.bug-report-item>p{font-size:12px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere}
+.bug-report-image{width:min(100%,260px);max-height:260px;object-fit:contain;justify-self:start;border:1px solid var(--stroke);border-radius:10px;background:#060912}
