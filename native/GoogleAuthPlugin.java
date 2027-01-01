@@ -27,28 +27,32 @@ public class GoogleAuthPlugin extends Plugin {
             call.reject("Firebase setup ঠিক নেই");
             return;
         }
-        GetCredentialRequest request = new GetCredentialRequest.Builder()
-            .addCredentialOption(new GetSignInWithGoogleOption.Builder(clientId).build())
-            .build();
-        CredentialManager.create(getContext()).getCredentialAsync(
-            getActivity(), request, new CancellationSignal(), ContextCompat.getMainExecutor(getContext()),
-            new CredentialManagerCallback<GetCredentialResponse, GetCredentialException>() {
-                @Override
-                public void onResult(GetCredentialResponse response) {
-                    Credential c = response.getCredential();
-                    if (c instanceof CustomCredential && GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL.equals(c.getType())) {
-                        JSObject out = new JSObject();
-                        out.put("idToken", GoogleIdTokenCredential.createFrom(c.getData()).getIdToken());
-                        call.resolve(out);
-                    } else {
-                        call.reject("Google account পাওয়া যায়নি");
+        try {
+            GetCredentialRequest request = new GetCredentialRequest.Builder()
+                .addCredentialOption(new GetSignInWithGoogleOption.Builder(clientId).build())
+                .build();
+            CredentialManager.create(getContext()).getCredentialAsync(
+                getActivity(), request, new CancellationSignal(), ContextCompat.getMainExecutor(getContext()),
+                new CredentialManagerCallback<GetCredentialResponse, GetCredentialException>() {
+                    @Override
+                    public void onResult(GetCredentialResponse response) {
+                        Credential c = response.getCredential();
+                        if (c instanceof CustomCredential && GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL.equals(c.getType())) {
+                            JSObject out = new JSObject();
+                            out.put("idToken", GoogleIdTokenCredential.createFrom(c.getData()).getIdToken());
+                            call.resolve(out);
+                        } else {
+                            call.reject("Google account পাওয়া যায়নি");
+                        }
                     }
-                }
 
-                @Override
-                public void onError(GetCredentialException e) {
-                    call.reject("Sign in হয়নি: " + e.getMessage());
-                }
-            });
+                    @Override
+                    public void onError(GetCredentialException e) {
+                        call.reject("Sign in হয়নি: " + String.valueOf(e.getMessage()));
+                    }
+                });
+        } catch (RuntimeException e) {
+            call.reject("Google sign-in চালু করা যায়নি: " + String.valueOf(e.getMessage()));
+        }
     }
 }

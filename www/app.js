@@ -341,7 +341,9 @@ function signOut() { setSession(null); show('lock'); }
 $('unlock').onclick = async () => {
   $('unlock').disabled = true; $('lockMsg').textContent = '';
   try {
+    if (typeof GoogleAuth?.signIn !== 'function') throw new Error('Google sign-in plugin লোড হয়নি');
     const { idToken } = await GoogleAuth.signIn({ clientId: window.GOOGLE_CLIENT_ID });
+    if (!idToken) throw new Error('Google থেকে ID token পাওয়া যায়নি');
     const d = await firebase('https://identitytoolkit.googleapis.com/v1/accounts:signInWithIdp', 'application/json',
       JSON.stringify({ postBody: `id_token=${idToken}&providerId=google.com`, requestUri: 'http://localhost', returnSecureToken: true }));
     setSession({ email: d.email, token: d.idToken, refresh: d.refreshToken, exp: Date.now() + (d.expiresIn - 60) * 1000 });
