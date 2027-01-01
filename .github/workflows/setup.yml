@@ -54,6 +54,25 @@ jobs:
         with: { node-version: 24 }
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: 21 }
+      - name: Google sign-in release SHA-1 যাচাই
+        run: |
+          set -euo pipefail
+          keystore="$RUNNER_TEMP/csm-release.p12"
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$keystore"
+          release_sha1="$(keytool -exportcert -alias csm -keystore "$keystore" -storetype PKCS12 -storepass:env KEYSTORE_PASSWORD | sha1sum | awk '{print toupper($1)}')"
+          python3 - "$release_sha1" <<'PY'
+          import json, os, sys
+          expected = sys.argv[1]
+          config = json.loads(os.environ['GOOGLE_SERVICES_JSON'])
+          app = next(c for c in config['client'] if c['client_info']['android_client_info']['package_name'] == 'bd.bro.mohasin.caption')
+          hashes = {
+              o.get('android_info', {}).get('certificate_hash', '').replace(':', '').upper()
+              for o in app.get('oauth_client', []) if o.get('client_type') == 1
+          }
+          if expected not in hashes:
+              sys.exit(f'::error::Release keystore SHA-1 {expected} google-services.json-এর Android OAuth client-এ নেই। Firebase Android app-এ এই SHA-1 যোগ করে GOOGLE_SERVICES_JSON secret আপডেট করুন।')
+          print('Release keystore SHA-1 Google OAuth config-এর সঙ্গে মিলে গেছে.')
+          PY
       - name: Worker বসানো (একাধিক Cloudflare account-এ; একটা quota শেষ হলে app অন্যটা দিয়ে চলবে)
         working-directory: worker
         run: |

@@ -85,6 +85,7 @@ Add these GitHub Actions secrets before running **Actions > setup > Run workflow
 - `CF_API_TOKEN_1` and `CF_ACCOUNT_ID_1` (required); optionally add numbered pairs through `_5`. Each configured pair becomes a Worker AI server.
 - `GEMINI_API_KEYS`: Gemini API keys, one per line. Each non-empty line appears as a numbered Gemini server.
 - `GOOGLE_SERVICES_JSON`, `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, and six-digit `WATERMARK_PIN`.
+- The Firebase Android app must include the SHA-1 fingerprint of the release keystore in `KEYSTORE_BASE64`; the workflow checks this before building.
 - Firebase database secrets: `FIREBASE_DB_URL` and `FIREBASE_DB_SECRET`.
 - Cloudinary secrets: `CLOUDINARY_CLOUD`, `CLOUDINARY_KEY`, and `CLOUDINARY_SECRET`.
 
