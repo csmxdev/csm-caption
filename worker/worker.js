@@ -361,7 +361,11 @@ function csmTemplateRecord(value) {
     assetBytes += Math.floor((dataUrl.split(',')[1].length * 3) / 4);
     if (assetBytes > 600 * 1024) return null;
   }
-  return { runtime: 'html-css', name, description, category: value.category, html, css, assets: value.assets };
+  // built-in look-এর আসল style-ও রাখা হয়, না হলে cloud থেকে আনলে design বদলে যেত
+  const look = value.builtin?.style
+    ? templateRecord({ template: { name, category: value.category, style: value.builtin.style } }) : null;
+  return { runtime: 'html-css', name, description, category: value.category, html, css, assets: value.assets,
+    ...(look ? { builtin: { style: look.style } } : {}) };
 }
 function templateRecord(body) {
   const value = body.template;
@@ -410,6 +414,8 @@ function templateRecord(body) {
     },
   };
   if (!result.name) return null;
+  // glow না পাঠানো মানে template-এর নিজের glow; '' হলে বন্ধ হয়ে যেত
+  if (style.glow === undefined) delete result.style.glow;
   return result;
 }
 async function readObject(env, path) {
