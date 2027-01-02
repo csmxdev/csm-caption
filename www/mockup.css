@@ -31,3 +31,39 @@
 button:focus-visible{outline:2px solid #27e4ff;outline-offset:2px}
 #home #newProject.hero{background:var(--grad);color:#041024;border:1px solid #a5f5ff88;box-shadow:0 0 24px #6b6bff66}
 .mk-nav{opacity:1;background:#07102a}
+
+/* v2: reference-এর হুবহু layout */
+:root,:root[data-theme]{--a:#16e0ff;--b:#b31cff;--grad:linear-gradient(90deg,#16e0ff,#3b7bff 50%,#b31cff)}
+#home .home-header{gap:10px}#home .brand>div small{display:none}#home .brand b{font-size:16px}
+#home .brand b::after{content:" ✔";color:#1ea7ff}
+#home .brand>div::after{content:"AI Video Editor • Captions • Templates";display:block;font-size:10px;color:#c3d3ee}
+#openSettings{display:none}
+.mk-icon{width:40px;height:40px;flex:none;border:1px solid #23508a;border-radius:12px;background:#0b1838;font-size:20px}
+.mk-pro{flex:none;color:#ffd21f;font-size:11px;font-weight:800;line-height:1.1;text-align:center}.mk-pro i{display:block;font-size:24px;font-style:normal}
+.mk-hero{min-height:160px;padding:30px 120px 24px 18px}.mk-hero h1{font-size:24px}.mk-hero h1 em{color:#16e0ff}
+.mk-hero svg{position:absolute;right:8px;top:24px;width:112px;filter:drop-shadow(0 0 10px #16e0ff)}
+#home #newProject .hero-copy b{font-size:18px}#home #newProject .hero-arrow{display:block;margin-left:auto}
+.mk-grid i{font-size:30px}
+#mkGallery{z-index:6;gap:12px}
+.mk-top{display:flex;align-items:center;gap:12px;flex:none}.mk-top b{flex:1;font-size:19px}
+.mk-tabs{display:flex;gap:8px;overflow-x:auto;flex:none}.mk-tabs button{flex:1 0 auto;padding:10px 12px;border:1px solid #2b4f8c;border-radius:999px;font-weight:700;font-size:12px}
+.mk-tabs button.on{background:#16e0ff;color:#04101f;box-shadow:0 0 14px #16e0ff99}
+.mk-cards{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.mk-card{overflow:hidden;border:1px solid var(--c);border-radius:14px;background:#0a1230;text-align:left;box-shadow:0 0 12px color-mix(in srgb,var(--c) 40%,transparent)}
+.mk-card .art{display:grid;place-items:center;height:104px;background:var(--bg2);color:var(--t);font:italic 900 22px/1.05 CsmGalada,CsmBaloo,cursive;text-align:center;text-shadow:0 0 10px var(--c);transform:none}
+.mk-card .cap{display:flex;justify-content:space-between;align-items:center;padding:8px;font-size:11px;font-weight:700}
+.mk-title{margin-right:auto;font-size:15px;font-weight:800}
+#editor header .project-title,#editor header small{display:none}
+#editor header #export{padding:8px 10px}
+.mk-pill{padding:7px 10px;border:1px solid #6a48d8;border-radius:999px;font-size:11px;font-weight:700}
+#tools button.mk-extra{display:none}#tools.all button.mk-extra{display:grid}
+#tools button{flex:1 0 50px!important;min-width:50px!important}
+.export-card .wizard-top .eyebrow,.export-card>p{display:none}#exportTitle{font-size:18px}
+.mk-info{display:grid;grid-template-columns:1.4fr 1fr;gap:10px;font-size:11px}.mk-info img{width:100%;height:110px;object-fit:cover;border:1px solid #2aa9ff;border-radius:12px}.mk-info b{font-size:13px}.mk-info p{margin:8px 0 0}
+#exportResolution .mk-chips button{flex:1;min-width:0;line-height:1.2}#exportResolution small{display:block;font-size:10px}
+.mk-row{display:flex;align-items:center;gap:10px;padding:10px;border:1px solid var(--stroke);border-radius:12px;font-size:13px}.mk-row span{flex:1}.mk-row small{display:block;color:var(--dim);font-size:11px}
+.mk-row input{width:46px;height:24px;accent-color:#16e0ff}
+.mk-title{white-space:nowrap;font-size:13px}
+#exportSetup .wizard-top{display:flex;justify-content:space-between;order:-1}
+#exportClose{order:-1}
+.export-card .mk-row{text-align:left}
