@@ -348,10 +348,7 @@ public class CsmMediaPlugin extends Plugin {
                 v.put("relative_path", "Download/CSMCaption");
                 item = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
                 try (OutputStream os = cr.openOutputStream(item)) {
-                    String text = call.getString("text", "");
-                    // .csm এর মতো binary file base64 হয়ে আসে
-                    boolean base64 = Boolean.TRUE.equals(call.getBoolean("base64", false));
-                    os.write(base64 ? android.util.Base64.decode(text, android.util.Base64.DEFAULT) : text.getBytes("UTF-8"));
+                    os.write(call.getString("text", "").getBytes("UTF-8"));
                 }
                 call.resolve();
             } catch (Exception e) {

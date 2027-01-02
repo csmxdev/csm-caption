@@ -1,7 +1,7 @@
 // ডিজাইন সেটিংস: ফোনেই সেভ থাকে
 (() => {
   const def = { s: 1, ic: 1, glass: 0.09, blur: 18, round: 1 };
-  const themes = { navy: ['#090d18', '#647cff', '#22c9d6'], ocean: ['#07141c', '#348bff', '#51d6bd'], violet: ['#100d1c', '#9b6cff', '#ef75ba'] };
+  const themes = { navy: ['#050914', '#08d9f5', '#c42cff'], ocean: ['#06101b', '#16c7ff', '#7657ff'], violet: ['#090714', '#27d9ef', '#d13cff'] };
   let ui = { ...def };
   try { Object.assign(ui, JSON.parse(localStorage.getItem('ui') || '{}')); } catch {}
   let theme = localStorage.getItem('theme') || 'navy';
