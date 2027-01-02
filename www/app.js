@@ -1158,7 +1158,7 @@ function refreshClipQuickTools() {
 function drawTimeline() {
   if (!P) return;
   refreshClipQuickTools();
-  $('track').style.width = P.duration * PPS + 70 + 'px';
+  $('track').style.width = P.duration * PPS + 'px';
   $('film').replaceChildren();
   for (const entry of clipLayout()) {
     const clip = entry.clip;
@@ -1224,7 +1224,7 @@ function drawTimeline() {
         const activeClip = P.clips[P.activeClipIndex];
         if (activeClip) activeRestore = { id: activeClip.id, sourceTime: vid.currentTime };
         const scrollRect = $('scroll').getBoundingClientRect();
-        const target = clamp(($('scroll').scrollLeft + event.clientX - scrollRect.left - 70) / PPS, 0, P.duration);
+        const target = clamp(($('scroll').scrollLeft + event.clientX - scrollRect.left) / PPS, 0, P.duration);
         const old = clipLayout().find((item) => item.clip.id === clip.id);
         P.clips.splice(old.index, 1);
         const shifted = snapProjectTime(target > old.end ? target - old.duration : target, playhead);
@@ -1390,20 +1390,34 @@ $('timelineZoom').oninput = (event) => {
   $('scroll').scrollLeft = anchor * PPS;
 };
 let pinchZoom = null;
+// দুই আঙুলে জুম। আবার আঁকলে আগের element মুছে যায়, তাই listener ছোঁয়া element-এই বসে
 $('scroll').addEventListener('touchstart', (event) => {
-  if (event.touches.length !== 2) return;
-  const distance = Math.hypot(event.touches[0].clientX - event.touches[1].clientX, event.touches[0].clientY - event.touches[1].clientY);
-  pinchZoom = { distance, pps: PPS, anchor: projectTime() };
+  if (!P || pinchZoom || event.touches.length !== 2) return;
+  vid.pause();
+  const gap = (t) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+  const targets = new Set([...event.touches].map((t) => t.target));
+  pinchZoom = { distance: Math.max(1, gap(event.touches)), pps: PPS, anchor: projectTime(), frame: 0 };
+  const move = (e) => {
+    if (!pinchZoom || e.touches.length !== 2) return;
+    e.preventDefault();
+    PPS = clamp(pinchZoom.pps * gap(e.touches) / pinchZoom.distance, 30, 240);
+    pinchZoom.frame ||= requestAnimationFrame(() => {
+      if (!pinchZoom) return;
+      pinchZoom.frame = 0;
+      drawTimeline();
+      autoScroll = pinchZoom.anchor * PPS; $('scroll').scrollLeft = autoScroll;
+    });
+  };
+  const end = () => {
+    if (!pinchZoom) return;
+    cancelAnimationFrame(pinchZoom.frame);
+    drawTimeline();
+    autoScroll = pinchZoom.anchor * PPS; $('scroll').scrollLeft = autoScroll;
+    pinchZoom = null;
+    targets.forEach((el) => { el.removeEventListener('touchmove', move); el.removeEventListener('touchend', end); el.removeEventListener('touchcancel', end); });
+  };
+  targets.forEach((el) => { el.addEventListener('touchmove', move, { passive: false }); el.addEventListener('touchend', end); el.addEventListener('touchcancel', end); });
 }, { passive: true });
-$('scroll').addEventListener('touchmove', (event) => {
-  if (!pinchZoom || event.touches.length !== 2) return;
-  const distance = Math.hypot(event.touches[0].clientX - event.touches[1].clientX, event.touches[0].clientY - event.touches[1].clientY);
-  PPS = clamp(pinchZoom.pps * distance / pinchZoom.distance, 30, 140);
-  $('timelineZoom').value = String(Math.round(PPS / 5) * 5);
-  drawTimeline();
-  $('scroll').scrollLeft = pinchZoom.anchor * PPS;
-}, { passive: true });
-for (const event of ['touchend', 'touchcancel']) $('scroll').addEventListener(event, () => { pinchZoom = null; }, { passive: true });
 function block(line, i) {
   const [s, e] = span(line);
   const n = el('div', { className: 'block' + (i === P.sel ? ' sel' : ''), textContent: line.map((w) => w.w).join(' ') });

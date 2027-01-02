@@ -13,21 +13,21 @@
   start.before(make('<div class="mk-hero"><h1>Create Stunning<br>Videos with <em>AI</em></h1><p>Auto Captions • Premium Templates<br>Professional Editing</p><svg viewBox="0 0 100 90" fill="none" stroke="#16e0ff" stroke-width="3" aria-hidden="true"><path d="M8 34h78v48H8zM8 34L5 20L80 4l4 14zM20 17l12 12M40 13l12 12M60 9l12 12"/><path d="M38 46v24l22-12z" fill="#16e0ff"/></svg></div>'));
   start.querySelector('.hero-copy b').textContent = 'New Project';
   const grid = make('<div class="mk-grid"></div>');
-  [['🪄', 'AI Caption', 'Auto Generate', () => pick('ভিডিও বেছে নিন, তারপর AI Caption চাপুন')],
-    ['▦', 'Template', 'Premium Design', () => openGallery()],
-    ['🎬', 'Edit Video', 'Professional Tools', () => pick()],
-    ['⬇', 'Export', 'High Quality', () => { go('.home-section'); toast('একটা project খুলে Export চাপুন'); }],
+  [['<svg class="nx" viewBox="0 0 24 24"><path d="M4 20L15 9M17 3v4M15 5h4M8 3v3M6.5 4.5h3M20 11v3M18.5 12.5h3"/></svg>', 'AI Caption', 'Auto Generate', () => pick('ভিডিও বেছে নিন, তারপর AI Caption চাপুন')],
+    ['<svg class="nx" viewBox="0 0 24 24"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/></svg>', 'Template', 'Premium Design', () => openGallery()],
+    ['<svg class="nx" viewBox="0 0 24 24"><path d="M4 5h16v14H4zM10 9l5 3-5 3z"/></svg>', 'Edit Video', 'Professional Tools', () => pick()],
+    ['<svg class="nx" viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>', 'Export', 'High Quality', () => { go('.home-section'); toast('একটা project খুলে Export চাপুন'); }],
   ].forEach(([ic, title, sub, fn]) => grid.append(button('', `<i aria-hidden="true">${ic}</i><span><b>${title}</b><small>${sub}</small></span>`, fn)));
   start.after(grid);
 
   const item = (ic, label, fn, cls = '') => button(cls, `<i aria-hidden="true">${ic}</i>${label}`, fn);
   const nav = make('<nav class="mk-nav" aria-label="Main"></nav>');
   nav.append(
-    item('⌂', 'Home', () => home.scrollTo({ top: 0, behavior: 'smooth' }), 'on'),
-    item('▦', 'Template', () => openGallery()),
+    item('<svg class="nx" viewBox="0 0 24 24"><path d="M3 11l9-8 9 8M6 9v11h12V9"/></svg>', 'Home', () => home.scrollTo({ top: 0, behavior: 'smooth' }), 'on'),
+    item('<svg class="nx" viewBox="0 0 24 24"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/></svg>', 'Template', () => openGallery()),
     item('▶', '', () => pick(), 'mk-play'),
-    item('▤', 'Projects', () => go('.home-section')),
-    item('⚙', 'Settings', () => show('settings')));
+    item('<svg class="nx" viewBox="0 0 24 24"><path d="M3 6h6l2 2h10v11H3z"/></svg>', 'Projects', () => go('.home-section')),
+    item('<svg class="nx" viewBox="0 0 24 24"><path d="M12 8a4 4 0 100 8 4 4 0 000-8zM12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/></svg>', 'Settings', () => show('settings')));
   home.append(nav);
   nav.before($('reportProblem'));
 
@@ -90,10 +90,8 @@
   $('export').before(button('mk-pill', '▶ Preview', () => $('play').click()), button('mini', '⛶', () => $('viewport').requestFullscreen?.()));
   const tools = $('tools'), tool = (k) => tools.querySelector(`[data-tool="${k}"]`);
   const main = [['ai', 'AI Caption'], ['title', 'Text'], ['sticker', 'Sticker'], ['music', 'Music'], ['anim', 'Effect'], ['filter', 'Filter']];
-  [...tools.children].forEach((b) => b.classList.add('mk-extra'));
-  main.forEach(([k, label]) => { const b = tool(k); b.classList.remove('mk-extra'); b.lastChild.textContent = label; tools.append(b); });
-  const more = button('', '<b>⋯</b>More', () => tools.classList.toggle('all'));
-  main.length && tools.append(more);
+  // সব টুল একসারিতে, swipe করে দেখা যায়; প্রধানগুলো শুরুতে
+  [...main].reverse().forEach(([k, label]) => { const b = tool(k); b.lastChild.textContent = label; tools.prepend(b); });
 
   // Export Settings
   const card = dialog.querySelector('.export-card');
