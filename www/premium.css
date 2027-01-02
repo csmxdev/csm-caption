@@ -153,7 +153,7 @@ input[type=text],input[type=search],input[type=password],textarea,select{
 .item{border:1px solid #2a4967;border-radius:14px;background:#0b1728}
 .item.selected{outline:2px solid #08d9f5}
 #editor{
-  position:relative;gap:8px;
+  position:fixed;gap:8px;
   background:
     radial-gradient(ellipse at 5% 0%,#07516a33,transparent 35%),
     radial-gradient(ellipse at 100% 55%,#591b7730,transparent 38%),#050914;
