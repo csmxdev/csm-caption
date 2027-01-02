@@ -1,0 +1,33 @@
+/* Reference design layer: সবার শেষে load হয় */
+#home{padding-bottom:0}
+#home .home-greeting,#home .home-stats{display:none}
+.mk-hero{position:relative;overflow:hidden;padding:22px 118px 22px 18px;border:1px solid #2fd8ff88;border-radius:22px;background:linear-gradient(120deg,#08162f,#10235a 60%,#3a1470);box-shadow:0 0 24px #1aa8ff33,inset 0 0 30px #b12cff22}
+.mk-hero h1{margin:0 0 8px;font-size:23px;line-height:1.25}
+.mk-hero p{margin:0;font-size:12px;color:#c3d3ee}
+.mk-hero img{position:absolute;right:16px;top:50%;width:86px;height:86px;margin-top:-43px;border-radius:24px;box-shadow:0 0 30px #18d6ff99}
+#home #newProject{display:flex;align-items:center;justify-content:center;gap:12px;min-height:58px;padding:12px 20px;border-radius:999px}
+#home #newProject .plus{width:auto;height:auto;background:none;font-size:28px}
+#home #newProject small,#home #newProject .hero-arrow{display:none}
+.mk-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.mk-grid button{display:flex;align-items:center;gap:10px;min-height:72px;padding:10px 12px;text-align:left;border:1px solid #2aa9ff77;border-radius:16px;background:linear-gradient(135deg,#0d2149,#0a1230);box-shadow:inset 0 0 18px #1c7dff22}
+.mk-grid button:nth-child(even){border-color:#b04bff88}
+.mk-grid i{font-style:normal;font-size:24px;color:#27e4ff}
+.mk-grid b{display:block;font-size:13px}.mk-grid small{display:block;font-size:10.5px;color:var(--dim)}
+.mk-nav{position:sticky;bottom:0;z-index:5;display:grid;grid-template-columns:repeat(5,1fr);align-items:end;margin:auto -18px 0;padding:8px 6px calc(var(--bot) + 8px);border-top:1px solid #2fd8ff66;border-radius:22px 22px 0 0;background:#07102af2}
+.mk-nav button{display:grid;justify-items:center;gap:2px;min-height:48px;font-size:11px;color:var(--dim)}
+.mk-nav button i{font-style:normal;font-size:20px;line-height:24px}
+.mk-nav button.on{color:#27e4ff}
+.mk-nav .mk-play i{display:grid;place-items:center;width:58px;height:58px;margin-top:-24px;border-radius:50%;background:var(--grad);color:#041024;box-shadow:0 0 22px #6b6bff99}
+#tools button{border:1px solid #29466e!important;background:#0b1730!important;border-radius:14px}
+#tools button.on,#tools button[data-tool=ai]{border-color:#27e4ff!important;box-shadow:0 0 14px #27e4ff55}
+#viewport{border:1px solid #2fd8ff66}
+#templateCategories{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+#templateCategories .template-category{display:flex;flex-direction:column;align-items:flex-start;text-align:left;gap:8px;border-color:#2aa9ff66}
+#templateCategories .template-category-arrow{display:none}
+.mk-chips{display:flex;flex-wrap:wrap;gap:8px;grid-column:1/-1}
+.mk-chips button{flex:1 0 64px;min-height:46px;border:1px solid var(--stroke);border-radius:12px;background:var(--surface);font-weight:700}
+.mk-chips button.on{border-color:#27e4ff;background:#0f2c52;box-shadow:0 0 14px #27e4ff66}
+.mk-hidden{display:none!important}
+button:focus-visible{outline:2px solid #27e4ff;outline-offset:2px}
+#home #newProject.hero{background:var(--grad);color:#041024;border:1px solid #a5f5ff88;box-shadow:0 0 24px #6b6bff66}
+.mk-nav{opacity:1;background:#07102a}
